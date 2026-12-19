@@ -1,0 +1,59 @@
+# docker compose --env-file env/compose.env up -d --build
+name: menu-planner
+
+x-backend: &backend
+  build: ../services/backend
+  image: menu-planner-backend
+  env_file: env/backend.env
+  environment:
+    FLASK_ENV: production
+    TRUSTED_PROXY_IPS: 172.31.250.10   # the dashboard container, set below
+  volumes:
+    - data:/data
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  backend:
+    <<: *backend
+    networks:
+      app: { ipv4_address: 172.31.250.20 }
+      egress: {}          # to reach Tandoor and Open Food Facts; no port is published
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 15s
+      retries: 5
+
+  jobs:
+    <<: *backend
+    command: ["flask", "jobs"]
+    networks: [egress]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  dashboard:
+    build: ../web/dashboard
+    image: menu-planner-dashboard
+    environment:
+      PROXY_SOURCE_IP: ${PROXY_SOURCE_IP:?the address your reverse proxy connects from}
+    ports:
+      - "${DASHBOARD_BIND:?LAN address of this host}:${DASHBOARD_PORT:-8081}:80"
+    networks:
+      app: { ipv4_address: 172.31.250.10 }
+      edge: {}
+    depends_on: [backend]
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  app:
+    internal: true
+    ipam:
+      config: [{ subnet: 172.31.250.0/24 }]
+  edge: {}
+  egress: {}
+
+volumes:
+  data:

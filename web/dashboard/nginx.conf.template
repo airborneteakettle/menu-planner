@@ -1,0 +1,28 @@
+server {
+    listen 80;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    # The backend trusts the Remote-* headers that pass through here, so ONLY the
+    # reverse proxy may connect. Anyone else could claim to be anyone.
+    allow ${PROXY_SOURCE_IP};
+    deny all;
+
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Cache-Control no-cache always;
+
+    location /api/ {
+        proxy_pass http://backend:8000;
+        proxy_set_header Host $host;
+        proxy_set_header Remote-User $http_remote_user;
+        proxy_set_header Remote-Groups $http_remote_groups;
+        proxy_set_header Remote-Email $http_remote_email;
+        proxy_set_header Remote-Name $http_remote_name;
+        proxy_read_timeout 60s;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

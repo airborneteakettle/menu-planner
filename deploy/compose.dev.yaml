@@ -1,0 +1,13 @@
+# Local run only: no Authelia, you are signed in as DEV_REMOTE_USER, reachable from this machine only.
+services:
+  backend:
+    environment:
+      FLASK_ENV: development
+      DEV_REMOTE_USER: dev
+  jobs:
+    environment:
+      FLASK_ENV: development
+      DEV_REMOTE_USER: dev
+  dashboard:
+    environment:
+      PROXY_SOURCE_IP: all

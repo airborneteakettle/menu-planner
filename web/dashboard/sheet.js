@@ -34,6 +34,9 @@ export function openEntry(e) {
   body.innerHTML = `
     <p class="text-muted">${num(e.kcal)} kcal · ${num(e.protein_g)} g protein per serving${
       e.tandoor_servings ? ` · plan cooks ${e.tandoor_servings}` : ''}</p>
+    ${e.items?.length ? `<ul class="list-unstyled small">${e.items.map(i => `<li class="d-flex justify-content-between gap-2 border-bottom py-1">
+      <span>${esc(i.name)}${i.amount != null ? ` <span class="text-muted">${+(+i.amount).toFixed(2)} ${esc(i.unit)}</span>` : ''}</span>
+      <span class="text-nowrap">${num(i.kcal)} kcal</span></li>`).join('')}</ul>` : ''}
     <form id="servings" class="input-group mb-3">
       <span class="input-group-text">Servings eaten</span>
       <input class="form-control" type="number" min="0" step="0.25" inputmode="decimal" value="${e.servings}">
@@ -106,41 +109,105 @@ const field = (name, label, attrs = 'type="number" step="any" min="0" inputmode=
   `<label class="form-label w-100">${label}<input class="form-control" name="${name}" ${attrs}></label>`;
 const values = form => Object.fromEntries([...new FormData(form)].filter(([, v]) => v !== ''));
 
-/** With a barcode, the values are saved for the household and then logged. */
+const MACROS = [['kcal', 'kcal'], ['protein_g', 'Protein (g)'], ['carbs_g', 'Carbs (g)'], ['fat_g', 'Fat (g)'], ['fiber_g', 'Fiber (g)']];
+const NUMBER = 'type="number" step="any" min="0" inputmode="decimal"';
+
+/** A label, then ingredients, typed macros, or both added together: always one entry. */
 function quickAdd(code) {
+  if (code) return newProduct(code);
+  // The search box stays outside the form, so Enter in it does not submit.
+  pane().innerHTML = `
+    ${field('name', 'Label', 'form="quick" required maxlength="200" placeholder="e.g. Chicken wrap" autocomplete="off"')}
+    <h3 class="h6 mt-2">Ingredients <span class="fw-normal text-muted">(optional)</span></h3>
+    <div id="picked"></div>
+    <div id="finder"></div>
+    <form id="quick">
+      <h3 class="h6 mt-3">Macros <span class="fw-normal text-muted" id="macro-hint"></span></h3>
+      <div class="row g-2">${MACROS.map(([k, label]) => `<div class="col-6">${field(k, label)}</div>`).join('')}</div>
+      <p class="mt-2 mb-2" id="total" aria-live="polite"></p>
+      <button class="btn btn-success w-100">Add</button>
+    </form>`;
+  const form = pane().querySelector('#quick');
+  const typed = () => Object.fromEntries(MACROS.map(([k]) => [k, form.elements[k].value]).filter(([, v]) => v !== ''));
+  const update = () => {
+    const extra = typed();
+    form.elements.kcal.required = !picked.length;
+    pane().querySelector('#macro-hint').textContent = picked.length ? '(optional, added to the ingredients)' : '(or add ingredients above)';
+    const sum = k => picked.reduce((n, p) => n + (macrosOf(p)[k] || 0), 0) + (+extra[k] || 0);
+    pane().querySelector('#total').innerHTML = `<strong>Total ${num(sum('kcal'))} kcal</strong>
+      <span class="small text-muted d-block">${num(sum('protein_g'))} g protein · ${num(sum('carbs_g'))} g carbs · ${num(sum('fat_g'))} g fat · ${num(sum('fiber_g'))} g fiber</span>`;
+  };
+  const draw = () => { drawRows(pane().querySelector('#picked'), 'quick', draw, update); update(); };
+  finder(pane().querySelector('#finder'), 'Search to add an ingredient', item => {
+    picked.push(item);
+    finder.clear();
+    draw();
+    focusLast();
+  });
+  form.oninput = update;
+  form.onsubmit = guard(async ev => {
+    ev.preventDefault();
+    const name = form.elements.name.value, extra = typed();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      if (picked.length) await post('/log/adhoc', { ...where(), name, items: picked.map(asItem), extra });
+      else await post('/log/quick', { ...where(), name, ...extra });
+    } finally { button.disabled = false; }
+    picked = [];
+    await done();
+  });
+  draw();
+}
+
+/** An unknown barcode: the values are saved for the household and then logged. */
+function newProduct(code) {
   pane().innerHTML = `<form>
-    ${code ? `<p class="small">Unknown barcode <strong>${esc(code)}</strong>. Enter the values for one serving; the next scan will find them.</p>` : ''}
+    <p class="small">Unknown barcode <strong>${esc(code)}</strong>. Enter the values for one serving; the next scan will find them.</p>
     ${field('name', 'Name', 'required maxlength="200"')}
-    ${field('kcal', 'kcal', 'type="number" step="any" min="0" inputmode="decimal" required')}
-    ${field('protein_g', 'Protein (g)')}
-    ${field('carbs_g', 'Carbs (g)')}
-    ${field('fat_g', 'Fat (g)')}
-    ${field('fiber_g', 'Fiber (g)')}
-    ${code ? field('serving_g', 'Serving size (g, optional)') : ''}
+    ${MACROS.map(([k, label]) => field(k, label, NUMBER + (k === 'kcal' ? ' required' : ''))).join('')}
+    ${field('serving_g', 'Serving size (g, optional)')}
     <button class="btn btn-success w-100">Add</button></form>`;
   pane().querySelector('form').onsubmit = guard(async ev => {
     ev.preventDefault();
-    const data = values(ev.target);
-    if (code) {
-      await post('/barcode/' + code, { ...data, per: 'serving' });
-      await post('/log/barcode', { ...where(), barcode: code, servings: 1 });
-    } else {
-      await post('/log/quick', { ...where(), ...data });
-    }
+    await post('/barcode/' + code, { ...values(ev.target), per: 'serving' });
+    await post('/log/barcode', { ...where(), barcode: code, servings: 1 });
     await done();
   });
 }
 
+const scaled = (macros, by) => Object.fromEntries(Object.entries(macros).map(([k, v]) => [k, v == null ? null : v * by]));
+/** Macros of the chosen amount. Every unit carries the macros of one of it. */
+const macrosOf = p => scaled(p.units.find(u => u.name === p.unit).macros, +p.amount || 0);
+const asItem = p => p.kind === 'food' ? { tandoor_food_id: p.id, unit: p.unit, amount: p.amount }
+  : p.kind === 'recipe' ? { tandoor_recipe_id: p.id, amount: p.amount }
+    : { name: p.name, amount: p.amount, unit: p.unit.replace(/ \([\d.]+ g\)$/, ''), macros: macrosOf(p) };
+
 function search() {
-  pane().innerHTML = `
-    <input type="search" class="form-control mb-2" id="q" placeholder="Search foods and recipes" aria-label="Search foods and recipes" autocomplete="off">
-    <div id="picked"></div>
+  pane().innerHTML = '<div id="picked"></div><div id="finder"></div>';
+  finder(pane().querySelector('#finder'), 'Search foods and recipes', item => {
+    picked.push(item);
+    drawPicked();
+    focusLast();
+  });
+  drawPicked();
+}
+
+function focusLast() {
+  const inputs = pane().querySelectorAll('[data-amount]');
+  inputs[inputs.length - 1]?.focus();
+}
+
+/** Search box over Tandoor and, on request, USDA. Calls pick(item) for what is chosen. */
+function finder(root, placeholder, pick) {
+  root.innerHTML = `
+    <input type="search" class="form-control mb-2" id="q" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off">
     ${state.me.tandoor_linked ? '' : '<p class="small text-muted">Link Tandoor in Settings to search your own foods and recipes.</p>'}
     <div id="results"></div>
     <button type="button" class="btn btn-outline-success w-100 my-2" id="more" hidden>Search the USDA food database</button>
     <div id="usda"></div>`;
-  const q = pane().querySelector('#q'), list = pane().querySelector('#results');
-  const more = pane().querySelector('#more'), usda = pane().querySelector('#usda');
+  const q = root.querySelector('#q'), list = root.querySelector('#results');
+  const more = root.querySelector('#more'), usda = root.querySelector('#usda');
   let timer, latest = 0;
   q.oninput = () => {
     clearTimeout(timer);
@@ -151,7 +218,7 @@ function search() {
       const term = encodeURIComponent(q.value);
       const [foods, recipes] = state.me.tandoor_linked && !more.hidden
         ? await Promise.all([api('/foods/search?q=' + term), api('/foods/recipes?q=' + term)]) : [[], []];
-      if (id === latest && list.isConnected) showTandoor(list, foods, recipes, !more.hidden);
+      if (id === latest && list.isConnected) showTandoor(list, foods, recipes, !more.hidden, pick);
     }), 300);
   };
   more.onclick = guard(async () => {
@@ -160,16 +227,21 @@ function search() {
     usda.innerHTML = '<p class="text-muted">Searching…</p>';
     try {
       const rows = await api('/foods/usda?q=' + encodeURIComponent(q.value));
-      if (id === latest) showUsda(usda, rows);
+      if (id === latest) showUsda(usda, rows, pick);
     } catch (e) {
       if (id === latest) usda.innerHTML = '';
       throw e;
     } finally { more.disabled = false; }
   });
-  drawPicked();
+  finder.clear = () => {
+    clearTimeout(timer);
+    latest++;
+    q.value = list.innerHTML = usda.innerHTML = '';
+    more.hidden = true;
+  };
 }
 
-function showTandoor(list, foods, recipes, searched) {
+function showTandoor(list, foods, recipes, searched, pick) {
   const heading = text => `<h3 class="h6 text-muted mt-2">${text}</h3>`;
   list.innerHTML = (recipes.length ? heading('Recipes') + `<div class="list-group">${recipes.map(r =>
     `<button class="list-group-item list-group-item-action" data-recipe="${r.id}">${esc(r.name)}</button>`).join('')}</div>` : '')
@@ -187,46 +259,46 @@ function showTandoor(list, foods, recipes, searched) {
   list.querySelectorAll('[data-recipe]').forEach(b => b.onclick = guard(async () => {
     const r = await api('/foods/recipes/' + b.dataset.recipe);
     if (r.kcal == null) return toast(`${r.name} has incomplete nutrition. Fix it in Tandoor first.`);
-    pick({ kind: 'recipe', id: r.id, name: r.name, units: [{ name: 'servings' }], unit: 'servings', amount: 1,
+    pick({ kind: 'recipe', id: r.id, name: r.name, units: [{ name: 'servings', macros: r }], unit: 'servings', amount: 1,
       note: `${num(r.kcal)} kcal per serving` });
   }));
 }
 
-function showUsda(box, rows) {
+function showUsda(box, rows, pick) {
   box.innerHTML = rows.length ? `<div class="list-group">${rows.map((f, i) => `
     <button class="list-group-item list-group-item-action" data-i="${i}">${esc(f.name)}
       <span class="small text-muted d-block">${f.brand ? esc(f.brand) + ' · ' : ''}${num(f.per_100g.kcal)} kcal per 100 g</span></button>`).join('')}</div>`
     : '<p class="text-muted">Nothing found. Use Quick add.</p>';
   box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
     const f = rows[+b.dataset.i];
-    pick({ kind: 'usda', id: f.fdc_id, name: f.name, per: f.per_100g, units: f.units, unit: 'g', amount: '' });
+    pick({ kind: 'usda', id: f.fdc_id, name: f.name, unit: 'g', amount: '',
+      units: f.units.map(u => ({ name: u.name, macros: scaled(f.per_100g, u.grams / 100) })) });
   });
 }
 
-function pick(item) {
-  picked.push(item);
-  drawPicked();
-  const inputs = pane().querySelectorAll('[data-amount]');
-  inputs[inputs.length - 1]?.focus();
+/** The chosen items with amount, unit and remove. `formId` is the form that validates them. */
+function drawRows(box, formId, redraw, changed = () => {}) {
+  box.innerHTML = picked.map((p, i) => `
+    <div class="small mt-2">${esc(p.name)}${p.note ? ` <span class="text-muted">· ${esc(p.note)}</span>` : ''}</div>
+    <div class="input-group mb-1">
+      <input class="form-control" form="${formId}" type="number" step="any" min="0.01" inputmode="decimal" required placeholder="Amount" data-amount="${i}" value="${p.amount}" aria-label="Amount of ${esc(p.name)}">
+      <select class="form-select" data-unit="${i}" aria-label="Unit for ${esc(p.name)}">${p.units.map(u => `<option ${u.name === p.unit ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
+      <button type="button" class="btn btn-outline-secondary" data-remove="${i}" aria-label="Remove ${esc(p.name)}">×</button>
+    </div>`).join('');
+  box.querySelectorAll('[data-amount]').forEach(x => x.oninput = () => { picked[+x.dataset.amount].amount = x.value; changed(); });
+  box.querySelectorAll('[data-unit]').forEach(x => x.onchange = () => { picked[+x.dataset.unit].unit = x.value; changed(); });
+  box.querySelectorAll('[data-remove]').forEach(x => x.onclick = () => { picked.splice(+x.dataset.remove, 1); redraw(); });
 }
 
 function drawPicked() {
   const box = pane().querySelector('#picked');
-  box.innerHTML = picked.length ? `<form class="mb-3">${picked.map((p, i) => `
-    <div class="small mt-2">${esc(p.name)}${p.note ? ` <span class="text-muted">· ${esc(p.note)}</span>` : ''}</div>
-    <div class="input-group mb-1">
-      <input class="form-control" type="number" step="any" min="0.01" inputmode="decimal" required data-amount="${i}" value="${p.amount}" aria-label="Amount of ${esc(p.name)}">
-      <select class="form-select" data-unit="${i}" aria-label="Unit for ${esc(p.name)}">${p.units.map(u => `<option ${u.name === p.unit ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
-      <button type="button" class="btn btn-outline-secondary" data-remove="${i}" aria-label="Remove">×</button>
-    </div>`).join('')}<button class="btn btn-success w-100">Add ${picked.length} item${picked.length > 1 ? 's' : ''}</button></form>` : '';
-  box.querySelectorAll('[data-amount]').forEach(x => x.oninput = () => { picked[+x.dataset.amount].amount = x.value; });
-  box.querySelectorAll('[data-unit]').forEach(x => x.onchange = () => { picked[+x.dataset.unit].unit = x.value; });
-  box.querySelectorAll('[data-remove]').forEach(x => x.onclick = () => { picked.splice(+x.dataset.remove, 1); drawPicked(); });
+  box.innerHTML = '<div id="rows"></div><form id="pick" class="mb-3"></form>';
+  drawRows(box.querySelector('#rows'), 'pick', drawPicked);
   const form = box.querySelector('form');
-  if (form) form.onsubmit = guard(async ev => {
+  form.innerHTML = picked.length ? `<button class="btn btn-success w-100">Add ${picked.length} item${picked.length > 1 ? 's' : ''}</button>` : '';
+  form.onsubmit = guard(async ev => {
     ev.preventDefault();
-    const button = form.querySelector('.btn-success');
-    button.disabled = true;
+    form.querySelector('button').disabled = true;
     try {
       await logPicked();
     } catch (e) {
@@ -243,15 +315,12 @@ async function logPicked() {
     if (p.kind === 'recipe') {
       await post('/log/recipe', { ...where(), tandoor_recipe_id: p.id, servings: p.amount });
     } else {
-      const factor = p.amount * p.units.find(u => u.name === p.unit).grams / 100;
-      const macros = Object.fromEntries(Object.entries(p.per).map(([k, v]) => [k, v == null ? null : v * factor]));
-      await post('/log/quick', { ...where(), name: p.name, fdc_id: p.id, ...macros });
+      await post('/log/quick', { ...where(), name: p.name, fdc_id: p.id, ...macrosOf(p) });
     }
     picked.splice(picked.indexOf(p), 1);
   }
   if (picked.length) {
-    await post('/log/adhoc', { ...where(), items: picked.map(p =>
-      ({ tandoor_food_id: p.id, unit: p.unit, amount: p.amount })) });
+    await post('/log/adhoc', { ...where(), items: picked.map(asItem) });
     picked = [];
   }
 }

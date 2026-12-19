@@ -20,7 +20,7 @@ bp = Blueprint("log", __name__)
 def as_dict(row):
     out = {k: getattr(row, k) for k in (
         "id", "meal_slot", "source", "name", "tandoor_recipe_id", "tandoor_servings", "planned_servings",
-        "eaten_servings", "status", "nutrition_source", "orphaned", *MACROS)}
+        "eaten_servings", "status", "nutrition_source", "orphaned", "items", *MACROS)}
     out.update(date=row.date.isoformat(), servings=servings_of(row), counted=is_counted(row, g.user))
     return out
 
@@ -132,49 +132,85 @@ def repeat():
     data = util.body()
     old = own_row(int(util.number(data.get("id"), "id", high=1e12)))
     return add(data, source=old.source if old.source in ("adhoc", "barcode") else "adhoc", name=old.name,
-               nutrition_source=old.nutrition_source, food_ref=old.food_ref,
+               nutrition_source=old.nutrition_source, food_ref=old.food_ref, items=old.items,
                tandoor_recipe_id=old.tandoor_recipe_id, planned_servings=servings_of(old) or 1.0,
                **{m: getattr(old, m) for m in MACROS})
 
 
+def tandoor_food_item(client, item):
+    food_id = int(util.number(item.get("tandoor_food_id"), "tandoor_food_id", high=1e12))
+    food = client.get(f"/api/food/{food_id}/")
+    conversions = client.all("/api/unit-conversion/", food_id=food_id)
+    if item.get("grams") is not None:
+        amount, unit = util.number(item["grams"], "grams"), None
+    else:
+        amount = util.number(item.get("amount"), "amount")
+        wanted = str(item.get("unit") or "").lower()
+        known = [food.get("properties_food_unit")] + \
+            [c[k] for c in conversions for k in ("base_unit", "converted_unit")]
+        unit = None if wanted == "g" else next((u for u in known if u and u["name"].lower() == wanted), None)
+        if unit is None and wanted != "g":
+            raise ApiError(f"Unit '{wanted}' is not available for {food['name']}")
+    return food["name"], amount, unit["name"] if unit else "g", scale_food(food, conversions, amount, unit)
+
+
+def recipe_item(client, item):
+    recipe_id = int(util.number(item["tandoor_recipe_id"], "tandoor_recipe_id", high=1e12))
+    servings = util.number(item.get("amount", 1), "amount", low=0.01, high=100)
+    info = recipe_per_serving(client, recipe_id)
+    if info["kcal"] is None:
+        raise ApiError(f"{info['name']} has incomplete nutrition in Tandoor")
+    return info["name"], servings, "servings", \
+        {m: info[m] * servings if info[m] is not None else None for m in MACROS}
+
+
+def given_item(item):
+    """A food from outside Tandoor. The dashboard sends the macros of the amount eaten."""
+    if not isinstance(item["macros"], dict):
+        raise ApiError("macros must be an object")
+    return str(item.get("name") or "Food")[:200], util.number(item.get("amount"), "amount"), \
+        str(item.get("unit") or "g")[:60], util.macros(item["macros"], required=("kcal",))
+
+
 @bp.post("/adhoc")
 def adhoc():
-    """One entry made of one or more Tandoor foods."""
+    """One entry made of one or more ingredients, plus optional macros typed by hand (`extra`)."""
     data = util.body()
     items = data.get("items")
     if not isinstance(items, list) or not 1 <= len(items) <= 30:
         raise ApiError("items must be a list of 1 to 30 foods")
-    client = client_for(g.user)
-    parts, names, ids = [], [], []
+    if not all(isinstance(i, dict) for i in items):
+        raise ApiError("Each item must be an object")
+    extra = data.get("extra") or {}
+    if not isinstance(extra, dict):
+        raise ApiError("extra must be an object")
+    extra = util.macros(extra)
+    parts, listed, client = [extra], [], None
     try:
         for item in items:
-            if not isinstance(item, dict):
-                raise ApiError("Each item must be an object")
-            food_id = int(util.number(item.get("tandoor_food_id"), "tandoor_food_id", high=1e12))
-            food = client.get(f"/api/food/{food_id}/")
-            conversions = client.all("/api/unit-conversion/", food_id=food_id)
-            if item.get("grams") is not None:
-                amount, unit = util.number(item["grams"], "grams"), None
+            if item.get("macros") is not None:
+                name, amount, unit, macros = given_item(item)
             else:
-                amount = util.number(item.get("amount"), "amount")
-                wanted = str(item.get("unit") or "").lower()
-                known = [food.get("properties_food_unit")] + \
-                    [c[k] for c in conversions for k in ("base_unit", "converted_unit")]
-                unit = None if wanted == "g" else next(
-                    (u for u in known if u and u["name"].lower() == wanted), None)
-                if unit is None and wanted != "g":
-                    raise ApiError(f"Unit '{wanted}' is not available for {food['name']}")
-            parts.append(scale_food(food, conversions, amount, unit))
-            names.append(food["name"])
-            ids.append(food_id)
+                client = client or client_for(g.user)
+                read = recipe_item if item.get("tandoor_recipe_id") is not None else tandoor_food_item
+                name, amount, unit, macros = read(client, item)
+            parts.append(macros)
+            listed.append({"name": name, "amount": amount, "unit": unit, "kcal": macros["kcal"]})
     except TandoorError as e:
         raise ApiError(str(e), 502)
     except ValueError as e:
         raise ApiError(str(e))
-    total = {m: None if any(p[m] is None for p in parts) else sum(p[m] for p in parts) for m in MACROS}
-    name = str(data.get("name") or "").strip() or ", ".join(names)
-    return add(data, source="adhoc", name=name[:200], nutrition_source="tandoor_food",
-               food_ref=json.dumps(ids), planned_servings=1.0, **total)
+    if any(v is not None for v in extra.values()):
+        listed.append({"name": "Added by hand", "amount": None, "unit": None, "kcal": extra["kcal"] or 0})
+    total = {}
+    for m in MACROS:  # unknown only if no part knows it
+        known = [p[m] for p in parts if p[m] is not None]
+        total[m] = sum(known) if known else None
+    only_tandoor = all(i.get("tandoor_food_id") is not None for i in items) and len(listed) == len(items)
+    name = str(data.get("name") or "").strip() or ", ".join(i["name"] for i in listed)
+    return add(data, source="adhoc", name=name[:200], items=listed, planned_servings=1.0,
+               nutrition_source="tandoor_food" if only_tandoor else "mixed",
+               food_ref=json.dumps([int(i["tandoor_food_id"]) for i in items]) if only_tandoor else None, **total)
 
 
 @bp.post("/recipe")

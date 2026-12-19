@@ -63,3 +63,32 @@ def test_log_a_recipe(client, make_user, tandoor):
     tandoor.recipes[2] = recipe(2, missing=True)
     assert client.post("/api/log/recipe", json={"tandoor_recipe_id": 2, "meal_slot": "lunch"}).status_code == 400
     assert client.get("/api/foods/recipes/99").status_code == 404
+
+
+def test_labelled_entry_from_ingredients_and_typed_macros(client, make_user, tandoor):
+    make_user()
+    r = client.post("/api/log/adhoc", json={
+        "name": "My wrap", "meal_slot": "lunch", "extra": {"kcal": 50, "fiber_g": 2},
+        "items": [{"tandoor_food_id": 5, "amount": 100, "unit": "g"},
+                  {"tandoor_recipe_id": 1, "amount": 0.5},
+                  {"name": "Tortilla", "amount": 1, "unit": "piece", "macros": {"kcal": 120, "protein_g": 3}}]})
+    assert r.status_code == 201
+    assert (r.json["name"], r.json["kcal"], r.json["fiber_g"]) == ("My wrap", 166 + 250 + 120 + 50, 2)
+    assert r.json["protein_g"] == 32 + 12.5 + 3 and r.json["nutrition_source"] == "mixed"
+    assert [(i["name"], i["kcal"]) for i in r.json["items"]] == [
+        ("Chicken Breast", 166), ("Recipe 1", 250), ("Tortilla", 120), ("Added by hand", 50)]
+    again = client.post("/api/log/repeat", json={"id": r.json["id"], "meal_slot": "dinner"}).json
+    assert again["items"] == r.json["items"] and again["kcal"] == r.json["kcal"]
+
+
+def test_outside_ingredients_need_no_tandoor(client):
+    item = {"name": "Rice", "amount": 100, "unit": "g", "macros": {"kcal": 130}}
+    ok = client.post("/api/log/adhoc", json={"name": "Bowl", "meal_slot": "lunch", "items": [item]})
+    assert ok.status_code == 201 and ok.json["kcal"] == 130
+    for bad in ({**item, "macros": {"kcal": "x"}}, {**item, "macros": {}}, {**item, "macros": 5}, "rice"):
+        assert client.post("/api/log/adhoc", json={"meal_slot": "lunch", "items": [bad]}).status_code == 400
+
+
+def test_units_carry_the_macros_of_one(client, make_user, tandoor):
+    make_user()
+    assert client.get("/api/foods/5/units").json[0]["macros"]["kcal"] == 1.66

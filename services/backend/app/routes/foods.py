@@ -4,7 +4,7 @@ import time
 from flask import Blueprint, current_app, g, request
 
 from app import ApiError, usda
-from app.nutrition import food_values, has_nutrition, recipe_macros, units_for
+from app.nutrition import food_values, has_nutrition, recipe_macros, scale_food, units_for
 from app.tandoor import TandoorError, client_for
 
 bp = Blueprint("foods", __name__)
@@ -50,7 +50,13 @@ def units(food_id):
         food = client.get(f"/api/food/{food_id}/")
         if not has_nutrition(food):
             return []
-        return units_for(food, client.all("/api/unit-conversion/", food_id=food_id))
+        conversions = client.all("/api/unit-conversion/", food_id=food_id)
+        known = {u["name"].lower(): u for u in [food["properties_food_unit"]]
+                 + [c[k] for c in conversions for k in ("base_unit", "converted_unit")]}
+        # With the macros of one unit, so the dashboard can show a running total.
+        return [{**u, "macros": scale_food(food, conversions, 1,
+                                           None if u["name"] == "g" else known[u["name"].lower()])}
+                for u in units_for(food, conversions)]
     except TandoorError as e:
         raise ApiError(str(e), 502)
 

@@ -1,10 +1,10 @@
-"""Search Tandoor's foods with the user's own token."""
+"""Search Tandoor's foods and recipes with the user's own token, and USDA for everything else."""
 import time
 
 from flask import Blueprint, current_app, g, request
 
-from app import ApiError
-from app.nutrition import food_values, has_nutrition, units_for
+from app import ApiError, usda
+from app.nutrition import food_values, has_nutrition, recipe_macros, units_for
 from app.tandoor import TandoorError, client_for
 
 bp = Blueprint("foods", __name__)
@@ -53,3 +53,36 @@ def units(food_id):
         return units_for(food, client.all("/api/unit-conversion/", food_id=food_id))
     except TandoorError as e:
         raise ApiError(str(e), 502)
+
+
+@bp.get("/recipes")
+def recipes():
+    q = request.args.get("q", "").strip()[:100]
+    if len(q) < 2:
+        return []
+    try:
+        data = client_for(g.user).get("/api/recipe/", query=q, page_size=10)
+    except TandoorError as e:
+        raise ApiError(str(e), 502)
+    return [{"id": r["id"], "name": r["name"]} for r in data["results"]]
+
+
+@bp.get("/recipes/<int:recipe_id>")
+def recipe_info(recipe_id):
+    """Macros for one serving; all null when Tandoor's numbers are incomplete."""
+    return recipe_per_serving(client_for(g.user), recipe_id)
+
+
+def recipe_per_serving(client, recipe_id):
+    try:
+        recipe = client.get(f"/api/recipe/{recipe_id}/")
+        values = recipe_macros(recipe, client.all("/api/property-type/"))
+    except TandoorError as e:
+        raise ApiError(str(e), 404 if e.status == 404 else 502)
+    return {"id": recipe_id, "name": recipe["name"], **values}
+
+
+@bp.get("/usda")
+def usda_search():
+    q = request.args.get("q", "").strip()[:100]
+    return usda.search(q) if len(q) >= 2 else []

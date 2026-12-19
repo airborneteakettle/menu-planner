@@ -42,6 +42,8 @@ class FakeTandoor:
         if self.down:
             raise TandoorError("Tandoor is unreachable (Timeout)")
         parts = path.strip("/").split("/")
+        if path == "/api/recipe/":
+            return {"results": list(self.recipes.values())}
         if parts[1] == "recipe":
             if int(parts[2]) not in self.recipes:
                 raise TandoorError("HTTP 404", 404)

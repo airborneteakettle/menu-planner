@@ -133,51 +133,127 @@ function quickAdd(code) {
 
 function search() {
   pane().innerHTML = `
-    <input type="search" class="form-control mb-2" id="q" placeholder="Search Tandoor foods" autocomplete="off">
-    <div id="picked"></div><div class="list-group" id="results"></div>`;
+    <input type="search" class="form-control mb-2" id="q" placeholder="Search foods and recipes" aria-label="Search foods and recipes" autocomplete="off">
+    <div id="picked"></div>
+    ${state.me.tandoor_linked ? '' : '<p class="small text-muted">Link Tandoor in Settings to search your own foods and recipes.</p>'}
+    <div id="results"></div>
+    <button type="button" class="btn btn-outline-success w-100 my-2" id="more" hidden>Search the USDA food database</button>
+    <div id="usda"></div>`;
+  const q = pane().querySelector('#q'), list = pane().querySelector('#results');
+  const more = pane().querySelector('#more'), usda = pane().querySelector('#usda');
   let timer, latest = 0;
-  pane().querySelector('#q').oninput = ev => {
+  q.oninput = () => {
     clearTimeout(timer);
+    const id = ++latest;
+    usda.innerHTML = '';
+    more.hidden = q.value.trim().length < 2;
     timer = setTimeout(guard(async () => {
-      const id = ++latest;
-      const rows = await api('/foods/search?q=' + encodeURIComponent(ev.target.value));
-      const list = pane().querySelector('#results');
-      if (id !== latest || !list) return;
-      list.innerHTML = rows.map((f, i) => f.has_nutrition
-        ? `<button class="list-group-item list-group-item-action" data-i="${i}">${esc(f.name)}
-             <span class="small text-muted d-block">${num(f.kcal)} kcal per ${f.per_amount} ${esc(f.per_unit)}</span></button>`
-        : `<div class="list-group-item">${esc(f.name)}<span class="small d-block"><span class="badge text-bg-warning">missing nutrition</span>
-             <a href="${esc(f.tandoor_link)}" target="_blank" rel="noopener">fix in Tandoor</a></span></div>`).join('');
-      list.querySelectorAll('[data-i]').forEach(b => b.onclick = guard(async () => {
-        const food = rows[+b.dataset.i];
-        const units = await api(`/foods/${food.id}/units`);
-        picked.push({ id: food.id, name: food.name, units, unit: units[0]?.name, amount: '' });
-        drawPicked();
-      }));
+      const term = encodeURIComponent(q.value);
+      const [foods, recipes] = state.me.tandoor_linked && !more.hidden
+        ? await Promise.all([api('/foods/search?q=' + term), api('/foods/recipes?q=' + term)]) : [[], []];
+      if (id === latest && list.isConnected) showTandoor(list, foods, recipes, !more.hidden);
     }), 300);
   };
+  more.onclick = guard(async () => {
+    const id = latest;
+    more.disabled = true;
+    usda.innerHTML = '<p class="text-muted">Searching…</p>';
+    try {
+      const rows = await api('/foods/usda?q=' + encodeURIComponent(q.value));
+      if (id === latest) showUsda(usda, rows);
+    } catch (e) {
+      if (id === latest) usda.innerHTML = '';
+      throw e;
+    } finally { more.disabled = false; }
+  });
   drawPicked();
+}
+
+function showTandoor(list, foods, recipes, searched) {
+  const heading = text => `<h3 class="h6 text-muted mt-2">${text}</h3>`;
+  list.innerHTML = (recipes.length ? heading('Recipes') + `<div class="list-group">${recipes.map(r =>
+    `<button class="list-group-item list-group-item-action" data-recipe="${r.id}">${esc(r.name)}</button>`).join('')}</div>` : '')
+    + (foods.length ? heading('Tandoor foods') + `<div class="list-group">${foods.map((f, i) => f.has_nutrition
+      ? `<button class="list-group-item list-group-item-action" data-i="${i}">${esc(f.name)}
+           <span class="small text-muted d-block">${num(f.kcal)} kcal per ${f.per_amount} ${esc(f.per_unit)}</span></button>`
+      : `<div class="list-group-item">${esc(f.name)}<span class="small d-block"><span class="badge text-bg-warning">missing nutrition</span>
+           <a href="${esc(f.tandoor_link)}" target="_blank" rel="noopener">fix in Tandoor</a></span></div>`).join('')}</div>` : '')
+    || (searched && state.me.tandoor_linked ? '<p class="text-muted">Nothing in Tandoor.</p>' : '');
+  list.querySelectorAll('[data-i]').forEach(b => b.onclick = guard(async () => {
+    const food = foods[+b.dataset.i];
+    const units = await api(`/foods/${food.id}/units`);
+    pick({ kind: 'food', id: food.id, name: food.name, units, unit: units[0]?.name, amount: '' });
+  }));
+  list.querySelectorAll('[data-recipe]').forEach(b => b.onclick = guard(async () => {
+    const r = await api('/foods/recipes/' + b.dataset.recipe);
+    if (r.kcal == null) return toast(`${r.name} has incomplete nutrition. Fix it in Tandoor first.`);
+    pick({ kind: 'recipe', id: r.id, name: r.name, units: [{ name: 'servings' }], unit: 'servings', amount: 1,
+      note: `${num(r.kcal)} kcal per serving` });
+  }));
+}
+
+function showUsda(box, rows) {
+  box.innerHTML = rows.length ? `<div class="list-group">${rows.map((f, i) => `
+    <button class="list-group-item list-group-item-action" data-i="${i}">${esc(f.name)}
+      <span class="small text-muted d-block">${f.brand ? esc(f.brand) + ' · ' : ''}${num(f.per_100g.kcal)} kcal per 100 g</span></button>`).join('')}</div>`
+    : '<p class="text-muted">Nothing found. Use Quick add.</p>';
+  box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
+    const f = rows[+b.dataset.i];
+    pick({ kind: 'usda', id: f.fdc_id, name: f.name, per: f.per_100g, units: f.units, unit: 'g', amount: '' });
+  });
+}
+
+function pick(item) {
+  picked.push(item);
+  drawPicked();
+  const inputs = pane().querySelectorAll('[data-amount]');
+  inputs[inputs.length - 1]?.focus();
 }
 
 function drawPicked() {
   const box = pane().querySelector('#picked');
   box.innerHTML = picked.length ? `<form class="mb-3">${picked.map((p, i) => `
+    <div class="small mt-2">${esc(p.name)}${p.note ? ` <span class="text-muted">· ${esc(p.note)}</span>` : ''}</div>
     <div class="input-group mb-1">
-      <span class="input-group-text text-truncate" style="max-width:40%">${esc(p.name)}</span>
-      <input class="form-control" type="number" step="any" min="0" inputmode="decimal" required data-amount="${i}" value="${p.amount}" aria-label="Amount of ${esc(p.name)}">
-      <select class="form-select" data-unit="${i}" style="max-width:6rem">${p.units.map(u => `<option ${u.name === p.unit ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
+      <input class="form-control" type="number" step="any" min="0.01" inputmode="decimal" required data-amount="${i}" value="${p.amount}" aria-label="Amount of ${esc(p.name)}">
+      <select class="form-select" data-unit="${i}" aria-label="Unit for ${esc(p.name)}">${p.units.map(u => `<option ${u.name === p.unit ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
       <button type="button" class="btn btn-outline-secondary" data-remove="${i}" aria-label="Remove">×</button>
-    </div>`).join('')}<button class="btn btn-success w-100">Add ${picked.length} food(s)</button></form>` : '';
+    </div>`).join('')}<button class="btn btn-success w-100">Add ${picked.length} item${picked.length > 1 ? 's' : ''}</button></form>` : '';
   box.querySelectorAll('[data-amount]').forEach(x => x.oninput = () => { picked[+x.dataset.amount].amount = x.value; });
   box.querySelectorAll('[data-unit]').forEach(x => x.onchange = () => { picked[+x.dataset.unit].unit = x.value; });
   box.querySelectorAll('[data-remove]').forEach(x => x.onclick = () => { picked.splice(+x.dataset.remove, 1); drawPicked(); });
   const form = box.querySelector('form');
   if (form) form.onsubmit = guard(async ev => {
     ev.preventDefault();
-    await post('/log/adhoc', { ...where(), items: picked.map(p =>
-      ({ tandoor_food_id: p.id, unit: p.unit, amount: p.amount })) });
+    const button = form.querySelector('.btn-success');
+    button.disabled = true;
+    try {
+      await logPicked();
+    } catch (e) {
+      drawPicked();  // what was logged is gone from the list, so a retry cannot log it twice
+      throw e;
+    }
     await done();
   });
+}
+
+/** Tandoor foods become one entry together; each recipe and USDA food is its own entry. */
+async function logPicked() {
+  for (const p of picked.filter(x => x.kind !== 'food')) {
+    if (p.kind === 'recipe') {
+      await post('/log/recipe', { ...where(), tandoor_recipe_id: p.id, servings: p.amount });
+    } else {
+      const factor = p.amount * p.units.find(u => u.name === p.unit).grams / 100;
+      const macros = Object.fromEntries(Object.entries(p.per).map(([k, v]) => [k, v == null ? null : v * factor]));
+      await post('/log/quick', { ...where(), name: p.name, fdc_id: p.id, ...macros });
+    }
+    picked.splice(picked.indexOf(p), 1);
+  }
+  if (picked.length) {
+    await post('/log/adhoc', { ...where(), items: picked.map(p =>
+      ({ tandoor_food_id: p.id, unit: p.unit, amount: p.amount })) });
+    picked = [];
+  }
 }
 
 async function scan() {

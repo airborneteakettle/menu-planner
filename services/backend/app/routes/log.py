@@ -9,6 +9,7 @@ from app.models import MACROS, DietGoal, FoodLog
 from app.nutrition import scale_food
 from app.routes import util
 from app.routes.barcode import clean_code
+from app.routes.foods import recipe_per_serving
 from app.sync import today_for
 from app.tandoor import TandoorError, client_for
 from app.totals import is_counted, servings_of, totals
@@ -120,7 +121,9 @@ def quick():
     name = str(data.get("name") or "").strip()[:200]
     if not name:
         raise ApiError("name is required")
-    return add(data, source="adhoc", name=name, nutrition_source="manual", planned_servings=1.0,
+    fdc_id = util.number(data.get("fdc_id"), "fdc_id", high=1e12, optional=True)
+    return add(data, source="adhoc", name=name, nutrition_source="usda" if fdc_id else "manual",
+               food_ref=str(int(fdc_id)) if fdc_id else None, planned_servings=1.0,
                **util.macros(data, required=("kcal",)))
 
 
@@ -172,6 +175,19 @@ def adhoc():
     name = str(data.get("name") or "").strip() or ", ".join(names)
     return add(data, source="adhoc", name=name[:200], nutrition_source="tandoor_food",
                food_ref=json.dumps(ids), planned_servings=1.0, **total)
+
+
+@bp.post("/recipe")
+def from_recipe():
+    """A Tandoor recipe that was eaten without being on the meal plan."""
+    data = util.body()
+    recipe_id = int(util.number(data.get("tandoor_recipe_id"), "tandoor_recipe_id", high=1e12))
+    servings = util.number(data.get("servings", 1), "servings", low=0.01, high=100)
+    info = recipe_per_serving(client_for(g.user), recipe_id)
+    if info["kcal"] is None:
+        raise ApiError(f"{info['name']} has incomplete nutrition in Tandoor")
+    return add(data, source="adhoc", name=info["name"][:200], nutrition_source="tandoor",
+               tandoor_recipe_id=recipe_id, planned_servings=servings, **{m: info[m] for m in MACROS})
 
 
 @bp.post("/barcode")

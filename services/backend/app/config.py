@@ -43,6 +43,7 @@ def load(env=None):
         "TANDOOR_PUBLIC_URL": env.get("TANDOOR_PUBLIC_URL", "").rstrip("/") or tandoor,
         "OFF_USER_AGENT": env.get("OFF_USER_AGENT", "").strip() or "MenuPlanner/2.0",
         "OFF_URL": env.get("OFF_URL", "https://world.openfoodfacts.org").rstrip("/"),
+        "FDC_API_KEY": env.get("FDC_API_KEY", "").strip(),
         "AUTHELIA_LOGOUT_URL": env.get("AUTHELIA_LOGOUT_URL", ""),
         "SQLALCHEMY_DATABASE_URI": env.get("DATABASE_URL", "sqlite:////data/menu_planner.db"),
         "MAX_CONTENT_LENGTH": 64 * 1024,

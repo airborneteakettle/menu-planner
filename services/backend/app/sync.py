@@ -11,6 +11,8 @@ from app.tandoor import TandoorError, client_for
 log = logging.getLogger(__name__)
 THROTTLE = timedelta(minutes=5)
 CACHE_TTL = timedelta(hours=24)  # editing a food may not bump the recipe's updated_at
+AHEAD = timedelta(days=31)
+LOOKBACK = timedelta(days=60)  # a multi-day entry that began longer ago than this is not seen
 
 
 def today_for(user, now=None):
@@ -52,7 +54,9 @@ class Recipes:
         if rid in self.done:
             return self.done[rid]
         cached = db.session.get(TandoorRecipeCache, rid)
-        if not cached or cached.updated_at != overview.get("updated_at") or utcnow() - cached.fetched_at > CACHE_TTL:
+        incomplete = cached and any(getattr(cached, m) is None for m in ("kcal", "protein_g", "carbs_g", "fat_g"))
+        if (not cached or incomplete  # so that fixing a food in Tandoor shows up on the next sync
+                or cached.updated_at != overview.get("updated_at") or utcnow() - cached.fetched_at > CACHE_TTL):
             cached = self._fetch(rid, cached)
         self.done[rid] = cached
         return cached
@@ -111,40 +115,51 @@ def _sync(user, today):
     if user.tandoor_user_id is None:
         user.tandoor_user_id = client.user_id()
     zone = ZoneInfo(user.timezone)
-    start, end = today - timedelta(days=1), today + timedelta(days=7)
-    # One day of padding on each side because the date can shift with the time zone.
-    plans = client.all("/api/meal-plan/", from_date=(start - timedelta(days=1)).isoformat(),
-                       to_date=(end + timedelta(days=1)).isoformat())
+    start, end = today - timedelta(days=1), today + AHEAD
+    # Tandoor filters on the day an entry begins, so look back for entries still running. No
+    # to_date: Tandoor drops every entry that *ends* after it.
+    plans = client.all("/api/meal-plan/", from_date=(today - LOOKBACK).isoformat())
     slot_of, recipes = SlotResolver(user), Recipes(client)
-    existing = {r.tandoor_mealplan_id: r for r in
-                FoodLog.query.filter(FoodLog.user_id == user.id, FoodLog.tandoor_mealplan_id.isnot(None))}
+    existing = {}  # meal plan id -> {date: row}
+    for r in FoodLog.query.filter(FoodLog.user_id == user.id, FoodLog.tandoor_mealplan_id.isnot(None)):
+        existing.setdefault(r.tandoor_mealplan_id, {})[r.date] = r
     seen, counts = set(), {"added": 0, "updated": 0, "removed": 0, "orphaned": 0}
 
     for plan in plans:
-        seen.add(plan["id"])
-        day = local_date(plan["from_date"], zone)  # multi-day entries count once, on the first day
-        row = existing.get(plan["id"])
-        if row is not None and row.date < today:
-            continue  # past days are frozen
-        if row is None and not start <= day <= end:
-            continue
-        is_new = row is None
-        if is_new:
-            row = FoodLog(user_id=user.id, tandoor_mealplan_id=plan["id"], planned_servings=1.0)
-        _fill(row, plan, day, user, slot_of, recipes)
-        if is_new:
-            db.session.add(row)
-        counts["added" if is_new else "updated"] += 1
+        first = local_date(plan["from_date"], zone)
+        last = max(first, local_date(plan.get("to_date") or plan["from_date"], zone))
+        days = [first + timedelta(days=n) for n in range((min(last, end) - first).days + 1)]
+        rows = existing.get(plan["id"], {})
+        if first == last and len(rows) == 1 and first not in rows:
+            # A one-day entry that was moved keeps its row, and with it what was eaten.
+            old, row = next(iter(rows.items()))
+            if old >= today and start <= first <= end:
+                rows = existing[plan["id"]] = {first: row}
+        for day in days:
+            seen.add((plan["id"], day))
+            row = rows.get(day)
+            if row is not None and row.date < today:
+                continue  # past days are frozen
+            if row is None and not start <= day <= end:
+                continue
+            is_new = row is None
+            if is_new:
+                row = FoodLog(user_id=user.id, tandoor_mealplan_id=plan["id"], planned_servings=1.0)
+            _fill(row, plan, day, user, slot_of, recipes)
+            if is_new:
+                db.session.add(row)
+            counts["added" if is_new else "updated"] += 1
 
-    for plan_id, row in existing.items():
-        if plan_id in seen or not today <= row.date <= end:
-            continue
-        if row.untouched():
-            db.session.delete(row)
-            counts["removed"] += 1
-        else:
-            row.orphaned = True
-            counts["orphaned"] += 1
+    for plan_id, rows in existing.items():
+        for row in rows.values():
+            if (plan_id, row.date) in seen or not today <= row.date <= end:
+                continue
+            if row.untouched():
+                db.session.delete(row)
+                counts["removed"] += 1
+            else:
+                row.orphaned = True
+                counts["orphaned"] += 1
     return counts
 
 

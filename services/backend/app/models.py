@@ -47,7 +47,7 @@ class FoodLog(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
     __table_args__ = (
-        db.UniqueConstraint("user_id", "tandoor_mealplan_id", name="uq_log_mealplan"),
+        db.UniqueConstraint("user_id", "tandoor_mealplan_id", "date", name="uq_log_mealplan"),
         db.Index("ix_log_user_date", "user_id", "date"),
     )
 

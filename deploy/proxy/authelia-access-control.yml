@@ -1,6 +1,6 @@
 # Add under access_control.rules in Authelia's configuration.yml. default_policy stays deny.
 # The subjects must match ALLOWED_GROUP in backend.env.
-    - domain: menu-planner.charaska.com
+    - domain: tracker.charaska.com
       policy: one_factor
       subject:
         - ["group:users"]

@@ -56,7 +56,10 @@ class FakeTandoor:
         self.calls.append((path, params))
         if self.down:
             raise TandoorError("Tandoor is unreachable (Timeout)")
-        return {"/api/meal-plan/": self.plans, "/api/property-type/": TYPES,
+        plans = self.plans
+        if params and params.get("to_date"):  # as Tandoor does: an entry must also END by then
+            plans = [p for p in plans if (p.get("to_date") or p["from_date"])[:10] <= params["to_date"]]
+        return {"/api/meal-plan/": plans, "/api/property-type/": TYPES,
                 "/api/unit-conversion/": self.conversions,
                 "/api/meal-type/": [{"id": 2, "name": "Dinner"}]}[path]
 

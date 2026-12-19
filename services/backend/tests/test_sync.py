@@ -21,7 +21,7 @@ def test_new_entry(app, make_user, tandoor):
     assert (r.planned_servings, r.tandoor_servings, r.kcal, r.protein_g) == (1, 10, 500, 25)
     assert (r.source, r.meal_slot, r.nutrition_source, r.fiber_g) == ("tandoor", "dinner", "tandoor", None)
     start = next(p for path, p in tandoor.calls if path == "/api/meal-plan/")
-    assert start == {"from_date": "2026-03-08", "to_date": "2026-03-18"}
+    assert start == {"from_date": "2026-01-09"}
 
 
 def test_change_keeps_eaten_and_status(app, make_user, tandoor):
@@ -98,11 +98,27 @@ def test_time_zone_dates(app, make_user, tandoor):
     assert str(rows(u)[1].date) == TODAY
 
 
-def test_multi_day_counts_once_on_first_day(app, make_user, tandoor):
+def test_multi_day_counts_on_every_day_and_keeps_going(app, make_user, tandoor):
     u = make_user()
     tandoor.plans = [plan(1, TODAY, to="2026-03-13")]
-    sync_user(u, now=NOW)
-    assert [str(r.date) for r in rows(u).values()] == [TODAY]
+    days = lambda: sorted(str(r.date) for r in FoodLog.query.filter_by(user_id=u.id))
+    assert sync_user(u, now=NOW)["added"] == 4
+    assert days() == ["2026-03-10", "2026-03-11", "2026-03-12", "2026-03-13"]
+    # Days later the entry has begun in the past: nothing is added twice or removed.
+    result = sync_user(u, now=NOW + timedelta(days=2))
+    assert (result["added"], result["removed"]) == (0, 0) and len(days()) == 4
+    # Shortened in Tandoor: the days no longer covered go, past days stay.
+    tandoor.plans = [plan(1, TODAY, to="2026-03-12")]
+    sync_user(u, now=NOW + timedelta(days=2))
+    assert days() == ["2026-03-10", "2026-03-11", "2026-03-12"]
+
+
+def test_entry_ending_past_the_window_is_synced(app, make_user, tandoor):
+    u = make_user()
+    long = plan(1, TODAY)
+    long["to_date"] = (NOW + timedelta(days=30)).isoformat()
+    tandoor.plans = [long]
+    assert sync_user(u, now=NOW)["added"] == 31  # every day it covers
 
 
 def test_partial_recipe_is_missing_and_unreadable_recipe_does_not_stop_sync(app, make_user, tandoor):
@@ -111,6 +127,17 @@ def test_partial_recipe_is_missing_and_unreadable_recipe_does_not_stop_sync(app,
     tandoor.plans = [plan(1, TODAY), plan(2, TODAY, rid=99)]
     assert sync_user(u, now=NOW)["status"] == "ok"
     assert all(r.kcal is None and r.nutrition_source == "missing" for r in rows(u).values())
+
+
+def test_incomplete_recipe_is_rechecked_on_the_next_sync(app, make_user, tandoor):
+    u = make_user()
+    tandoor.recipes[1] = recipe(1, kcal=None)
+    tandoor.plans = [plan(1, TODAY)]
+    sync_user(u, now=NOW)
+    assert rows(u)[1].kcal is None
+    tandoor.recipes[1] = recipe(1, kcal=4000)  # a food was fixed; updated_at is unchanged
+    sync_user(u, now=NOW)
+    assert rows(u)[1].kcal == 1000
 
 
 def test_recipe_cache_refetches_only_when_changed_or_old(app, make_user, tandoor):

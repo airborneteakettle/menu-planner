@@ -93,16 +93,16 @@ docker exec caddy caddy reload --config /etc/caddy/Caddyfile
 
 ## 7. DNS cutover
 
-- AdGuard: add the rewrite `menu-planner.charaska.com` -> `172.16.255.10`.
+- AdGuard: add the rewrite `tracker.charaska.com` -> `172.16.255.10`.
 - Nothing in the homelab is open to the internet, so away from home the phones need Tailscale.
 - Keep the old public DNS record until you are satisfied, then remove it at GoDaddy. Leave the other
   records alone.
 - Uptime Kuma: add a monitor. The dashboard answers only Caddy, so monitor
-  `https://menu-planner.charaska.com` and accept the redirect to sign-in (302) as up.
+  `https://tracker.charaska.com` and accept the redirect to sign-in (302) as up.
 
 ## 8. Check
 
-1. Open `https://menu-planner.charaska.com`, sign in, link your Tandoor token in Settings.
+1. Open `https://tracker.charaska.com`, sign in, link your Tandoor token in Settings.
 2. From another LAN machine, `curl -i -H 'Remote-User: x' -H 'Remote-Groups: admins'
    http://172.16.255.17:8081/api/me` must return **403**. If it returns data, stop the stack.
 3. Your history, goals and weight are there.

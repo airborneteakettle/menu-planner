@@ -1,8 +1,8 @@
 # Goes INSIDE the existing *.charaska.com site block on LXC 101, next to the other handles.
 # `route` keeps this order. Without it Caddy runs request_header AFTER forward_auth and
 # would delete the headers Authelia just set.
-@menuplanner host menu-planner.charaska.com
-handle @menuplanner {
+@tracker host tracker.charaska.com
+handle @tracker {
 	route {
 		request_header -Remote-User
 		request_header -Remote-Groups

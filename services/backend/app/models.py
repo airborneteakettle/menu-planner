@@ -42,7 +42,7 @@ class FoodLog(db.Model):
     fiber_g = db.Column(db.Float)
     nutrition_source = db.Column(db.String(16), nullable=False, default="missing")
     food_ref = db.Column(db.String(500))
-    items = db.Column(db.JSON(none_as_null=True))  # [{name, amount, unit, kcal}] for entries made of ingredients
+    items = db.Column(db.JSON(none_as_null=True))  # ingredients of an entry; see routes/log.py
     orphaned = db.Column(db.Boolean, nullable=False, default=False)
     synced_at = db.Column(db.DateTime)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)

@@ -92,3 +92,32 @@ def test_outside_ingredients_need_no_tandoor(client):
 def test_units_carry_the_macros_of_one(client, make_user, tandoor):
     make_user()
     assert client.get("/api/foods/5/units").json[0]["macros"]["kcal"] == 1.66
+
+
+def test_edit_an_entry(client, make_user, tandoor, app):
+    make_user()
+    rice = {"name": "Rice", "amount": 100, "unit": "g", "macros": {"kcal": 130}}
+    made = client.post("/api/log/adhoc", json={"name": "Bowl", "meal_slot": "lunch", "extra": {"kcal": 10},
+                                               "items": [{"tandoor_food_id": 5, "amount": 100, "unit": "g"}, rice]}).json
+    assert made["items"][0]["tandoor_food_id"] == 5 and made["items"][0]["macros"]["protein_g"] == 32
+    url = f"/api/log/{made['id']}"
+    client.patch(url, json={"eaten_servings": 2})
+    r = client.put(url, json={"name": "Big bowl", "meal_slot": "dinner",
+                              "items": [{"tandoor_food_id": 5, "amount": 200, "unit": "g"}]}).json
+    assert (r["name"], r["meal_slot"], r["kcal"], r["servings"], len(r["items"])) == ("Big bowl", "dinner", 332, 2, 1)
+    assert client.get("/api/log").json["totals"]["kcal"] == 664 and r["date"] == made["date"]
+    # All ingredients removed: the typed macros are the entry, and calories are then required.
+    assert client.put(url, json={"name": "x", "items": [], "extra": {}}).status_code == 400
+    r = client.put(url, json={"name": "Typed", "items": [], "extra": {"kcal": 90}}).json
+    assert (r["kcal"], r["protein_g"], r["items"], r["nutrition_source"]) == (90, None, None, "manual")
+    assert client.put(url, json={"name": " ", "items": [rice]}).status_code == 400
+
+
+def test_only_own_handmade_entries_can_be_edited(client, make_user, tandoor, app):
+    make_user()
+    body = {"name": "x", "items": [], "extra": {"kcal": 1}}
+    recipe_row = client.post("/api/log/recipe", json={"tandoor_recipe_id": 1, "meal_slot": "lunch"}).json
+    assert client.put(f"/api/log/{recipe_row['id']}", json=body).status_code == 409
+    mine = client.post("/api/log/quick", json={"name": "A", "kcal": 5, "meal_slot": "lunch"}).json
+    from tests.conftest import Client
+    assert Client(app, "bob").put(f"/api/log/{mine['id']}", json=body).status_code == 404

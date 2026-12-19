@@ -172,45 +172,72 @@ def given_item(item):
         str(item.get("unit") or "g")[:60], util.macros(item["macros"], required=("kcal",))
 
 
-@bp.post("/adhoc")
-def adhoc():
-    """One entry made of one or more ingredients, plus optional macros typed by hand (`extra`)."""
-    data = util.body()
+def compose(data, least=1):
+    """Columns of one entry made of ingredients, plus optional macros typed by hand (`extra`).
+
+    Each stored ingredient keeps its origin and the macros of its amount, so it can be edited later.
+    """
     items = data.get("items")
-    if not isinstance(items, list) or not 1 <= len(items) <= 30:
-        raise ApiError("items must be a list of 1 to 30 foods")
+    if not isinstance(items, list) or not least <= len(items) <= 30:
+        raise ApiError(f"items must be a list of {least} to 30 foods")
     if not all(isinstance(i, dict) for i in items):
         raise ApiError("Each item must be an object")
     extra = data.get("extra") or {}
     if not isinstance(extra, dict):
         raise ApiError("extra must be an object")
-    extra = util.macros(extra)
-    parts, listed, client = [extra], [], None
+    extra = util.macros(extra, required=() if items else ("kcal",))
+    listed, client = [], None
     try:
         for item in items:
             if item.get("macros") is not None:
                 name, amount, unit, macros = given_item(item)
+                origin = {}
             else:
                 client = client or client_for(g.user)
-                read = recipe_item if item.get("tandoor_recipe_id") is not None else tandoor_food_item
+                key, read = ("tandoor_recipe_id", recipe_item) if item.get("tandoor_recipe_id") is not None \
+                    else ("tandoor_food_id", tandoor_food_item)
                 name, amount, unit, macros = read(client, item)
-            parts.append(macros)
-            listed.append({"name": name, "amount": amount, "unit": unit, "kcal": macros["kcal"]})
+                origin = {key: int(item[key])}
+            listed.append({"name": name, "amount": amount, "unit": unit, "kcal": macros["kcal"],
+                           "macros": macros, **origin})
     except TandoorError as e:
         raise ApiError(str(e), 502)
     except ValueError as e:
         raise ApiError(str(e))
     if any(v is not None for v in extra.values()):
-        listed.append({"name": "Added by hand", "amount": None, "unit": None, "kcal": extra["kcal"] or 0})
+        listed.append({"name": "Added by hand", "amount": None, "unit": None, "kcal": extra["kcal"] or 0,
+                       "macros": extra, "extra": True})
     total = {}
     for m in MACROS:  # unknown only if no part knows it
-        known = [p[m] for p in parts if p[m] is not None]
+        known = [i["macros"][m] for i in listed if i["macros"][m] is not None]
         total[m] = sum(known) if known else None
-    only_tandoor = all(i.get("tandoor_food_id") is not None for i in items) and len(listed) == len(items)
+    only_tandoor = bool(items) and all("tandoor_food_id" in i for i in listed)
     name = str(data.get("name") or "").strip() or ", ".join(i["name"] for i in listed)
-    return add(data, source="adhoc", name=name[:200], items=listed, planned_servings=1.0,
-               nutrition_source="tandoor_food" if only_tandoor else "mixed",
-               food_ref=json.dumps([int(i["tandoor_food_id"]) for i in items]) if only_tandoor else None, **total)
+    return {"name": name[:200], "items": listed if items else None, **total,
+            "nutrition_source": "tandoor_food" if only_tandoor else "mixed" if items else "manual",
+            "food_ref": json.dumps([i["tandoor_food_id"] for i in listed]) if only_tandoor else None}
+
+
+@bp.post("/adhoc")
+def adhoc():
+    data = util.body()
+    return add(data, source="adhoc", planned_servings=1.0, **compose(data))
+
+
+@bp.put("/<int:row_id>")
+def replace(row_id):
+    """Change the label, meal, ingredients and typed macros. Date, servings and status stay."""
+    row, data = own_row(row_id), util.body()
+    if row.source != "adhoc" or row.tandoor_recipe_id or row.tandoor_mealplan_id:
+        raise ApiError("Only entries you added by hand can be edited", 409)
+    if not str(data.get("name") or "").strip():
+        raise ApiError("name is required")
+    fields = compose(data, least=0)
+    row.meal_slot = util.slot(data.get("meal_slot", row.meal_slot))
+    for key, value in fields.items():
+        setattr(row, key, value)
+    db.session.commit()
+    return as_dict(row)
 
 
 @bp.post("/recipe")

@@ -43,6 +43,7 @@ export function openEntry(e) {
       <button class="btn btn-success">Save</button>
     </form>
     <div class="d-grid gap-2">
+      ${e.source === 'adhoc' && !e.tandoor_recipe_id ? '<button class="btn btn-outline-success" data-act="edit">Edit</button>' : ''}
       <button class="btn btn-outline-secondary" data-act="skip">${e.status === 'skipped' ? 'Not skipped' : 'Skip'}</button>
       ${e.source === 'tandoor_shared' ? `<button class="btn btn-outline-primary" data-act="count">${e.counted ? 'Do not count' : 'Count this meal'}</button>` : ''}
       ${e.tandoor_recipe_id && state.me.tandoor_url ? `<a class="btn btn-outline-secondary" target="_blank" rel="noopener" href="${esc(recipeLink(e.tandoor_recipe_id))}">Open recipe in Tandoor</a>` : ''}
@@ -54,7 +55,8 @@ export function openEntry(e) {
     await patch({ eaten_servings: ev.target.querySelector('input').value });
   });
   body.querySelectorAll('[data-act]').forEach(b => b.onclick = guard(async () => {
-    if (b.dataset.act === 'skip') await patch({ status: e.status === 'skipped' ? 'planned' : 'skipped' });
+    if (b.dataset.act === 'edit') await openEdit(e);
+    else if (b.dataset.act === 'skip') await patch({ status: e.status === 'skipped' ? 'planned' : 'skipped' });
     else if (b.dataset.act === 'count') await patch({ counted: !e.counted });
     else if (confirm('Delete this entry?')) {
       await api('/log/' + e.id, { method: 'DELETE' });
@@ -64,13 +66,40 @@ export function openEntry(e) {
   sheet().show();
 }
 
+const slotSelect = chosen => `
+    <select id="slot" class="form-select mb-2" aria-label="Meal">
+      ${['breakfast', 'lunch', 'dinner', 'snack'].map(s => `<option value="${s}" ${s === chosen ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}
+    </select>`;
+
+/** A saved ingredient as a row that can be changed. */
+async function reopen(i) {
+  const saved = { name: i.unit, macros: scaled(i.macros, 1 / i.amount) };
+  const item = { name: i.name, amount: +(+i.amount).toFixed(3), unit: i.unit, units: [saved] };
+  if (i.tandoor_recipe_id) return { ...item, kind: 'recipe', id: i.tandoor_recipe_id };
+  if (!i.tandoor_food_id) return { ...item, kind: 'usda' };
+  // Other units come from Tandoor. If the food is gone there, its saved values still work.
+  const units = await api(`/foods/${i.tandoor_food_id}/units`).catch(() => []);
+  return units.some(u => u.name === i.unit) ? { ...item, kind: 'food', id: i.tandoor_food_id, units } : { ...item, kind: 'usda' };
+}
+
+async function openEdit(e) {
+  // Entries saved without ingredient details open with their totals as typed macros.
+  const full = e.items?.length && e.items.every(i => i.macros && (i.extra || i.amount > 0));
+  const loaded = full ? await Promise.all(e.items.filter(i => !i.extra).map(reopen)) : [];
+  const typed = full ? e.items.find(i => i.extra)?.macros || {} : e;
+  picked = loaded;
+  title.textContent = 'Edit entry';
+  body.innerHTML = slotSelect(e.meal_slot) + '<div id="pane"></div>';
+  entryForm({ name: e.name, typed, button: 'Save', save: async data => {
+    await api('/log/' + e.id, { method: 'PUT', body: { ...data, meal_slot: where().meal_slot } });
+    await done('Saved');
+  } });
+}
+
 export function openLog() {
   picked = [];
   title.textContent = 'Log food';
-  body.innerHTML = `
-    <select id="slot" class="form-select mb-2" aria-label="Meal">
-      ${['breakfast', 'lunch', 'dinner', 'snack'].map(s => `<option value="${s}" ${s === defaultSlot() ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}
-    </select>
+  body.innerHTML = `${slotSelect(defaultSlot())}
     <ul class="nav nav-pills nav-fill mb-3">
       ${['Recent', 'Quick add', 'Search', 'Scan'].map((t, i) => `<li class="nav-item"><button class="nav-link ${i ? '' : 'active'}" data-tab="${t}">${t}</button></li>`).join('')}
     </ul>
@@ -115,6 +144,15 @@ const NUMBER = 'type="number" step="any" min="0" inputmode="decimal"';
 /** A label, then ingredients, typed macros, or both added together: always one entry. */
 function quickAdd(code) {
   if (code) return newProduct(code);
+  entryForm({ name: '', typed: {}, button: 'Add', save: async data => {
+    if (data.items.length) await post('/log/adhoc', { ...where(), ...data });
+    else await post('/log/quick', { ...where(), name: data.name, ...data.extra });
+    picked = [];
+    await done();
+  } });
+}
+
+function entryForm({ name, typed: start, button: label, save }) {
   // The search box stays outside the form, so Enter in it does not submit.
   pane().innerHTML = `
     ${field('name', 'Label', 'form="quick" required maxlength="200" placeholder="e.g. Chicken wrap" autocomplete="off"')}
@@ -125,9 +163,11 @@ function quickAdd(code) {
       <h3 class="h6 mt-3">Macros <span class="fw-normal text-muted" id="macro-hint"></span></h3>
       <div class="row g-2">${MACROS.map(([k, label]) => `<div class="col-6">${field(k, label)}</div>`).join('')}</div>
       <p class="mt-2 mb-2" id="total" aria-live="polite"></p>
-      <button class="btn btn-success w-100">Add</button>
+      <button class="btn btn-success w-100">${label}</button>
     </form>`;
   const form = pane().querySelector('#quick');
+  form.elements.name.value = name;
+  MACROS.forEach(([k]) => { if (start[k] != null) form.elements[k].value = +start[k].toFixed(2); });
   const typed = () => Object.fromEntries(MACROS.map(([k]) => [k, form.elements[k].value]).filter(([, v]) => v !== ''));
   const update = () => {
     const extra = typed();
@@ -147,15 +187,11 @@ function quickAdd(code) {
   form.oninput = update;
   form.onsubmit = guard(async ev => {
     ev.preventDefault();
-    const name = form.elements.name.value, extra = typed();
     const button = form.querySelector('button');
     button.disabled = true;
     try {
-      if (picked.length) await post('/log/adhoc', { ...where(), name, items: picked.map(asItem), extra });
-      else await post('/log/quick', { ...where(), name, ...extra });
+      await save({ name: form.elements.name.value, items: picked.map(asItem), extra: typed() });
     } finally { button.disabled = false; }
-    picked = [];
-    await done();
   });
   draw();
 }
@@ -315,7 +351,7 @@ async function logPicked() {
     if (p.kind === 'recipe') {
       await post('/log/recipe', { ...where(), tandoor_recipe_id: p.id, servings: p.amount });
     } else {
-      await post('/log/quick', { ...where(), name: p.name, fdc_id: p.id, ...macrosOf(p) });
+      await post('/log/adhoc', { ...where(), name: p.name, items: [asItem(p)] });
     }
     picked.splice(picked.indexOf(p), 1);
   }

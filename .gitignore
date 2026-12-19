@@ -43,3 +43,8 @@ Thumbs.db
 logs/
 .claude/
 deploy/env/*.env
+
+# Keep the deploy templates; the real env files stay ignored.
+!deploy/env/
+deploy/env/*
+!deploy/env/*.example

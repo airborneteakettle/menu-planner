@@ -1,7 +1,7 @@
 import { api, esc, toast, guard } from './api.js';
 import { state, refresh } from './app.js';
 
-const GOALS = [['calories_target', 'Calories'], ['protein_g_target', 'Protein (g)'], ['carbs_g_target', 'Carbs (g)'],
+const GOALS = [['calories_target', 'Calories (kcal)'], ['protein_g_target', 'Protein (g)'], ['carbs_g_target', 'Carbs (g)'],
   ['fat_g_target', 'Fat (g)'], ['fiber_g_target', 'Fiber (g)'], ['goal_weight', 'Goal weight']];
 
 export async function renderSettings(view) {

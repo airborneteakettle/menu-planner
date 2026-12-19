@@ -106,9 +106,9 @@ async function renderToday() {
 
     <section class="card mb-3"><div class="card-body">
       <div class="text-center mb-3">
-        <div class="big ${left < 0 ? 'text-danger' : ''}">${num(t.kcal)}</div>
-        <div class="text-muted">${left === null ? 'kcal eaten · <a href="#settings">set a goal</a>'
-          : `kcal eaten · ${num(Math.abs(left))} ${left < 0 ? 'over' : 'left of'} ${num(goal.calories_target)}`}</div>
+        <div class="${left < 0 ? 'text-danger' : ''}"><span class="big">${num(t.kcal)}</span> <span class="fs-5">kcal eaten</span></div>
+        <div class="text-muted">${left === null ? '<a href="#settings">Set a goal</a>'
+          : `${num(Math.abs(left))} ${left < 0 ? 'over' : 'remain of'} ${num(goal.calories_target)} kcal`}</div>
       </div>
       ${macroBar('Protein', t.protein_g, goal.protein_g_target)}
       ${macroBar('Carbs', t.carbs_g, goal.carbs_g_target)}
@@ -130,8 +130,8 @@ async function renderToday() {
     <section class="card mb-3"><div class="card-body">
       <h2 class="h6">Last 7 days</h2>
       <div class="week">${week.days.map(d => `<button data-date="${d.date}">
-        <span>${d.kcal ? num(d.kcal) : ''}</span>
-        <i class="${goal.calories_target && d.kcal > goal.calories_target ? 'over' : ''}" style="height:${d.kcal / max * 65}%"></i>
+        <span>${d.kcal ? num(d.kcal) + '<br>kcal' : ''}</span>
+        <i class="${goal.calories_target && d.kcal > goal.calories_target ? 'over' : ''}" style="height:${d.kcal / max * 55}%"></i>
         <span class="${d.date === date ? 'fw-bold' : ''}">${esc(niceDate(d.date, { weekday: 'short' }))}</span></button>`).join('')}</div>
     </div></section>
 

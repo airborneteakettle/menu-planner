@@ -62,6 +62,8 @@ function weekDials(days, goal) {
     <div class="small text-muted">Per day, over the ${logged.length} day${logged.length > 1 ? 's' : ''} with food logged.</div>`;
 }
 
+const ENTRY_MACROS = [['protein_g', 'protein'], ['carbs_g', 'carbs'], ['fat_g', 'fat'], ['fiber_g', 'fiber']];
+
 function entryRow(e) {
   const [label, cls] = BADGES[e.source] || [e.source, 'text-bg-light'];
   const off = e.status === 'skipped' || !e.counted;
@@ -71,6 +73,8 @@ function entryRow(e) {
       <span class="${e.status === 'skipped' ? 'text-decoration-line-through' : ''}">${esc(e.name)}</span>
       <span class="text-nowrap">${missing ? '–' : num(e.kcal * e.servings)} kcal</span>
     </div>
+    ${missing ? '' : `<div class="small d-flex flex-wrap column-gap-2">${ENTRY_MACROS.map(([k, label]) =>
+      `<span class="text-nowrap">${e[k] == null ? '–' : num(e[k] * e.servings) + ' g'} ${label}</span>`).join('')}</div>`}
     <div class="small text-muted d-flex flex-wrap gap-1 align-items-center">
       <span class="badge ${cls}">${label}</span><span>${+e.servings.toFixed(2)} serving(s)</span>
       ${e.source === 'tandoor_shared' && !e.counted ? '<span>· not counted</span>' : ''}

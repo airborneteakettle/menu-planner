@@ -34,7 +34,7 @@ def require_user():
         if not username or ":" in username:
             return jsonify(error="Not signed in"), 401
         if not groups & cfg["ALLOWED_GROUPS"]:
-            return jsonify(error="Your account is not allowed to use Menu Planner"), 401
+            return jsonify(error="Your account is not allowed to use Tracker"), 401
         email = request.headers.get("Remote-Email", "").strip()
         name = request.headers.get("Remote-Name", "").strip() or username
 

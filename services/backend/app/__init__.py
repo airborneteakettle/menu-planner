@@ -23,12 +23,12 @@ def create_app(overrides=None, env=None):
     from app import models  # noqa: F401  (registers tables)
     from app.auth import require_user
     from app.cli import register_cli
-    from app.routes import barcode, foods, goals, log, me, settings, weight
+    from app.routes import barcode, foods, goals, log, me, settings, water, weight
 
     app.before_request(require_user)
     for module, prefix in ((me, "/api"), (log, "/api/log"), (foods, "/api/foods"),
                            (barcode, "/api/barcode"), (goals, "/api/goals"),
-                           (weight, "/api/weight"), (settings, "/api/settings")):
+                           (weight, "/api/weight"), (water, "/api/water"), (settings, "/api/settings")):
         app.register_blueprint(module.bp, url_prefix=prefix)
 
     @app.get("/healthz")

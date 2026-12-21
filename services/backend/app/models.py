@@ -19,6 +19,7 @@ class User(db.Model):
     tandoor_token = db.Column(db.Text)  # Fernet ciphertext
     timezone = db.Column(db.String(64), nullable=False, default="America/Chicago")
     count_shared_meals = db.Column(db.Boolean, nullable=False, default=False)
+    water_unit = db.Column(db.String(2), nullable=False, default="oz")  # oz|ml, display only
 
 
 class FoodLog(db.Model):
@@ -26,6 +27,7 @@ class FoodLog(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     date = db.Column(db.Date, nullable=False)
     meal_slot = db.Column(db.String(10), nullable=False)
+    meal_moved = db.Column(db.Boolean, nullable=False, default=False)  # user chose the meal; sync keeps it
     source = db.Column(db.String(16), nullable=False)  # tandoor|tandoor_shared|adhoc|barcode|legacy
     name = db.Column(db.String(200), nullable=False)
     tandoor_mealplan_id = db.Column(db.Integer)
@@ -53,7 +55,8 @@ class FoodLog(db.Model):
     )
 
     def untouched(self):
-        return self.eaten_servings is None and self.status == "planned" and self.counted is None
+        return (self.eaten_servings is None and self.status == "planned" and self.counted is None
+                and not self.meal_moved)
 
 
 class MealTypeMap(db.Model):
@@ -105,6 +108,7 @@ class DietGoal(db.Model):
     fat_g_target = db.Column(db.Float)
     fiber_g_target = db.Column(db.Float)  # optional
     goal_weight    = db.Column(db.Float)  # optional, unitless (user's chosen unit)
+    water_ml_target = db.Column(db.Float)  # optional; stored in ml, shown in the user's unit
     created_at = db.Column(db.Date, default=date.today)
     notes = db.Column(db.Text)
 
@@ -117,6 +121,7 @@ class DietGoal(db.Model):
             "fat_g_target": self.fat_g_target,
             "fiber_g_target": self.fiber_g_target,
             "goal_weight": self.goal_weight,
+            "water_ml_target": self.water_ml_target,
             "created_at": self.created_at.strftime("%Y-%m-%d"),
             "notes": self.notes,
         }
@@ -140,3 +145,17 @@ class WeightEntry(db.Model):
             'date':   self.date.isoformat(),
             'weight': self.weight,
         }
+
+
+class WaterEntry(db.Model):
+    """One drink. Kept in ml, so a change of display unit never rounds what was logged."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    date = db.Column(db.Date, nullable=False)
+    ml = db.Column(db.Float, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (db.Index("ix_water_user_date", "user_id", "date"),)
+
+    def to_dict(self):
+        return {"id": self.id, "date": self.date.isoformat(), "ml": self.ml}

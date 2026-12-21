@@ -1,5 +1,5 @@
 import { api, esc, toast, guard } from './api.js';
-import { state, refresh } from './app.js';
+import { state, refresh, ML_PER_OZ, waterIn } from './app.js';
 
 const GOALS = [['calories_target', 'Calories (kcal)'], ['protein_g_target', 'Protein (g)'], ['carbs_g_target', 'Carbs (g)'],
   ['fat_g_target', 'Fat (g)'], ['fiber_g_target', 'Fiber (g)'], ['goal_weight', 'Goal weight']];
@@ -21,6 +21,12 @@ export async function renderSettings(view) {
       <h2 class="h6">Daily goals</h2>
       <form id="goals" class="row g-2">${GOALS.map(([k, label]) => `<label class="col-6 form-label">${label}
         <input class="form-control" type="number" step="any" min="0" inputmode="decimal" name="${k}" value="${goal[k] ?? ''}"></label>`).join('')}
+        <label class="col-6 form-label">Water (${me.water_unit})
+          <input class="form-control" type="number" step="any" min="0" inputmode="decimal" name="water"
+            value="${goal.water_ml_target ? +waterIn(goal.water_ml_target, me.water_unit).toFixed(1) : ''}"></label>
+        <label class="col-6 form-label">Water unit
+          <select class="form-select" id="water-unit">${[['oz', 'fl oz'], ['ml', 'ml']].map(([v, t]) =>
+            `<option value="${v}" ${v === me.water_unit ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <p class="col-12 small text-muted mb-1">Calories = protein × 4 + carbs × 4 + fat × 9.</p>
         <div class="col-12"><button class="btn btn-success w-100">Save goals</button></div></form>
     </div></section>
@@ -59,7 +65,9 @@ export async function renderSettings(view) {
 
   view.querySelector('#goals').onsubmit = guard(async ev => {
     ev.preventDefault();
-    await api('/goals', { method: 'POST', body: Object.fromEntries(new FormData(ev.target)) });
+    const { water, ...rest } = Object.fromEntries(new FormData(ev.target));
+    const water_ml_target = water === '' ? null : +water * (me.water_unit === 'oz' ? ML_PER_OZ : 1);
+    await api('/goals', { method: 'POST', body: { ...rest, water_ml_target } });
     toast('Goals saved');
   });
   view.querySelector('#token').onsubmit = guard(async ev => {
@@ -77,5 +85,7 @@ export async function renderSettings(view) {
   });
   const save = data => guard(async () => { await api('/settings', { method: 'PUT', body: data() }); toast('Saved'); await refresh(); })();
   view.querySelector('#shared').onchange = ev => save(() => ({ count_shared_meals: ev.target.checked }));
+  // The unit changes how water is shown; the goal itself is kept in ml.
+  view.querySelector('#water-unit').onchange = ev => save(() => ({ water_unit: ev.target.value }));
   view.querySelector('#tz').onchange = ev => save(() => ({ timezone: ev.target.value.trim() }));
 }

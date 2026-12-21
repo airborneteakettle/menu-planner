@@ -84,3 +84,6 @@ def test_plan_rows_cannot_be_deleted_and_today_defaults(client, make_user):
     assert client.patch(f"/api/log/{r.id}", json={"eaten_servings": 2}).json["status"] == "eaten"
     assert client.patch(f"/api/log/{r.id}", json={"counted": True}).status_code == 400
     assert client.patch(f"/api/log/{r.id}", json={"eaten_servings": -1}).status_code == 400
+    moved = client.patch(f"/api/log/{r.id}", json={"meal_slot": "snack"}).json
+    assert (moved["meal_slot"], moved["meal_moved"]) == ("snack", True)
+    assert client.patch(f"/api/log/{r.id}", json={"meal_slot": "brunch"}).status_code == 400

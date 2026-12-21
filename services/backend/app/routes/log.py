@@ -19,7 +19,7 @@ bp = Blueprint("log", __name__)
 
 def as_dict(row):
     out = {k: getattr(row, k) for k in (
-        "id", "meal_slot", "source", "name", "tandoor_recipe_id", "tandoor_servings", "planned_servings",
+        "id", "meal_slot", "meal_moved", "source", "name", "tandoor_recipe_id", "tandoor_servings", "planned_servings",
         "eaten_servings", "status", "nutrition_source", "orphaned", "items", *MACROS)}
     out.update(date=row.date.isoformat(), servings=servings_of(row), counted=is_counted(row, g.user))
     return out
@@ -90,6 +90,9 @@ def update(row_id):
         if row.source != "tandoor_shared":
             raise ApiError("Only shared meals can be counted or uncounted")
         row.counted = None if data["counted"] is None else bool(data["counted"])
+    if "meal_slot" in data:
+        row.meal_slot = util.slot(data["meal_slot"])
+        row.meal_moved = True
     db.session.commit()
     return as_dict(row)
 

@@ -28,7 +28,7 @@ def get_current_goal():
 def create_goal():
     data = util.body()
     fields = ("calories_target", "protein_g_target", "carbs_g_target", "fat_g_target",
-              "fiber_g_target", "goal_weight")
+              "fiber_g_target", "goal_weight", "water_ml_target")
     data = {**data, **{f: util.number(data.get(f), f, optional=True) for f in fields}}
     goal = DietGoal(
         user_id          = g.user.id,
@@ -38,6 +38,7 @@ def create_goal():
         fat_g_target     = data.get("fat_g_target"),
         fiber_g_target   = data.get("fiber_g_target"),
         goal_weight      = data.get("goal_weight"),
+        water_ml_target  = data.get("water_ml_target"),
         notes            = data.get("notes"),
     )
     db.session.add(goal)

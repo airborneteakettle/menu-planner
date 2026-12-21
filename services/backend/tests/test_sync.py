@@ -163,3 +163,18 @@ def test_failure_keeps_rows_records_error_and_throttles(app, make_user, tandoor)
     assert sync_user(u, now=NOW)["status"] == "error"
     assert len(rows(u)) == 1 and "unreachable" in db.session.get(SyncState, u.id).last_error
     assert sync_user(u, throttle=True, now=NOW)["status"] == "skipped"
+
+
+def test_moved_meal_survives_sync_and_is_kept_when_removed(app, make_user, tandoor):
+    u = make_user()
+    tandoor.plans = [plan(1, TODAY)]
+    sync_user(u, now=NOW)
+    r = rows(u)[1]
+    r.meal_slot, r.meal_moved = "lunch", True
+    db.session.commit()
+    tandoor.plans = [plan(1, TODAY, meal=(9, "Breakfast"))]
+    sync_user(u, now=NOW)
+    assert rows(u)[1].meal_slot == "lunch"
+    tandoor.plans = []
+    sync_user(u, now=NOW)
+    assert rows(u)[1].orphaned

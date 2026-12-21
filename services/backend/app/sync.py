@@ -166,7 +166,9 @@ def _sync(user, today):
 def _fill(row, plan, day, user, slot_of, recipes):
     overview = plan.get("recipe")
     cached = recipes.get(overview) if overview else None
-    row.date, row.meal_slot = day, slot_of(plan.get("meal_type") or {})
+    row.date = day
+    if not row.meal_moved:
+        row.meal_slot = slot_of(plan.get("meal_type") or {})
     row.source = "tandoor" if plan["created_by"] == user.tandoor_user_id else "tandoor_shared"
     row.name = ((overview or {}).get("name") or plan.get("title") or plan.get("recipe_name") or "Untitled")[:200]
     row.tandoor_recipe_id = overview["id"] if overview else None

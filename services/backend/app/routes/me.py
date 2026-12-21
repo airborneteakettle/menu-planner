@@ -20,7 +20,7 @@ def me():
         "logout_url": current_app.config["AUTHELIA_LOGOUT_URL"],
         "tandoor_url": current_app.config["TANDOOR_PUBLIC_URL"],
         "tandoor_linked": bool(u.tandoor_token), "timezone": u.timezone,
-        "count_shared_meals": u.count_shared_meals, "today": today_for(u).isoformat(),
+        "count_shared_meals": u.count_shared_meals, "water_unit": u.water_unit, "today": today_for(u).isoformat(),
         "last_synced_at": iso(state.last_success_at) if state else None,
         "last_error": state.last_error if state else None,
     }

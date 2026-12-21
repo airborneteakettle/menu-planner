@@ -23,8 +23,13 @@ def update():
         g.user.timezone = data["timezone"]
     if "count_shared_meals" in data:
         g.user.count_shared_meals = bool(data["count_shared_meals"])
+    if "water_unit" in data:
+        if data["water_unit"] not in ("oz", "ml"):
+            raise ApiError("water_unit must be oz or ml")
+        g.user.water_unit = data["water_unit"]
     db.session.commit()
-    return {"timezone": g.user.timezone, "count_shared_meals": g.user.count_shared_meals}
+    return {"timezone": g.user.timezone, "count_shared_meals": g.user.count_shared_meals,
+            "water_unit": g.user.water_unit}
 
 
 @bp.put("/tandoor-token")

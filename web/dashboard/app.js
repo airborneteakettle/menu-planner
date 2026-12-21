@@ -62,6 +62,34 @@ function weekDials(days, goal) {
     <div class="small text-muted">Per day, over the ${logged.length} day${logged.length > 1 ? 's' : ''} with food logged.</div>`;
 }
 
+// Water is stored in ml and shown in the unit chosen in Settings.
+export const ML_PER_OZ = 29.5735;
+export const waterIn = (ml, unit) => unit === 'oz' ? ml / ML_PER_OZ : ml;
+const WATER_STEPS = { oz: [8, 16], ml: [250, 500] };
+
+function waterCard(water, goalMl, unit) {
+  const show = ml => num(waterIn(ml, unit));
+  const pct = goalMl ? Math.min(100, water.total_ml / goalMl * 100) : 0;
+  const met = goalMl && water.total_ml >= goalMl;
+  return `<section class="card mb-3"><div class="card-body">
+      <div class="d-flex justify-content-between align-items-baseline">
+        <h2 class="h6 mb-1">Water</h2>
+        <span><strong>${show(water.total_ml)}</strong>${goalMl ? ` / ${show(goalMl)}` : ''} ${unit}${met ? ' · goal met' : ''}</span>
+      </div>
+      ${goalMl ? `<div class="progress bar mb-2" role="progressbar" aria-label="Water" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-bar water" style="width:${pct}%"></div></div>`
+        : '<p class="small text-muted mb-2"><a href="#settings">Set a water goal</a></p>'}
+      <form id="water" class="d-flex gap-2">
+        ${WATER_STEPS[unit].map(n => `<button type="button" class="btn btn-outline-primary text-nowrap" data-water="${n}">+${n} ${unit}</button>`).join('')}
+        <div class="input-group"><input class="form-control" name="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="${unit}" aria-label="Other amount in ${unit}" required>
+          <button class="btn btn-primary">Add</button></div>
+      </form>
+      ${water.entries.length ? `<div class="d-flex flex-wrap gap-1 mt-2">${water.entries.map(w =>
+        `<button class="btn btn-sm btn-light border" data-unwater="${w.id}" aria-label="Remove ${show(w.ml)} ${unit}">${show(w.ml)} ${unit} ×</button>`).join('')}</div>` : ''}
+      ${water.average_ml ? `<div class="small text-muted mt-2">7-day average: ${show(water.average_ml)} ${unit} a day, over the days with water logged.</div>` : ''}
+    </div></section>`;
+}
+
 const ENTRY_MACROS = [['protein_g', 'protein'], ['carbs_g', 'carbs'], ['fat_g', 'fat'], ['fiber_g', 'fiber']];
 
 function entryRow(e) {
@@ -87,8 +115,8 @@ function entryRow(e) {
 async function renderToday() {
   const id = ++renderId;
   const date = state.date;
-  const [day, week, weights] = await Promise.all([
-    api('/log?date=' + date), api('/log/week?end=' + state.me.today), api('/weight'),
+  const [day, week, weights, water] = await Promise.all([
+    api('/log?date=' + date), api('/log/week?end=' + state.me.today), api('/weight'), api('/water?date=' + date),
   ]);
   if (id !== renderId || location.hash === '#settings') return;
   const goal = day.goal || {};
@@ -119,6 +147,8 @@ async function renderToday() {
       ${macroBar('Fat', t.fat_g, goal.fat_g_target)}
       ${macroBar('Fiber', t.fiber_g, goal.fiber_g_target)}
     </div></section>
+
+    ${date <= state.me.today ? waterCard(water, goal.water_ml_target, state.me.water_unit) : ''}
 
     ${Object.entries(SLOT_NAMES).map(([slot, name]) => {
       const rows = day.entries.filter(e => e.meal_slot === slot);
@@ -163,6 +193,20 @@ async function renderToday() {
     if (result.status === 'error') toast(result.error);
     await refresh();
   });
+  const unit = state.me.water_unit;
+  const drink = guard(async amount => {
+    await api('/water', { method: 'POST', body: { date, amount, unit } });
+    toast(`Added ${amount} ${unit} of water`);
+    await refresh();
+  });
+  view.querySelectorAll('[data-water]').forEach(b => b.onclick = () => drink(+b.dataset.water));
+  const waterForm = view.querySelector('#water');
+  if (waterForm) waterForm.onsubmit = ev => { ev.preventDefault(); drink(+ev.target.elements.amount.value); };
+  view.querySelectorAll('[data-unwater]').forEach(b => b.onclick = guard(async () => {
+    await api('/water/' + b.dataset.unwater, { method: 'DELETE' });
+    toast('Removed');
+    await refresh();
+  }));
   view.querySelector('#weight').onsubmit = guard(async ev => {
     ev.preventDefault();
     await api('/weight', { method: 'POST', body: Object.fromEntries(new FormData(ev.target)) });

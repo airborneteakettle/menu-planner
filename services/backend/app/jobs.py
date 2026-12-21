@@ -11,6 +11,9 @@ from app.cli import sync_all
 
 log = logging.getLogger("jobs")
 SYNC_EVERY = 30 * 60
+# After a failed sync, try again soon. A restart of the guest starts this
+# container before Tandoor answers, and its first sync then gets a 502.
+RETRY_AFTER = 2 * 60
 KEEP_DAYS = 14
 
 
@@ -34,12 +37,15 @@ def backup(source, directory, now=None, keep=KEEP_DAYS):
 
 def run_once(state, now=None):
     now = now or time.time()
-    if now - state.get("sync", 0) >= SYNC_EVERY:
+    wait = RETRY_AFTER if state.get("sync_failed") else SYNC_EVERY
+    if now - state.get("sync", 0) >= wait:
         state["sync"] = now
         try:
-            sync_all()
+            results = sync_all()
+            state["sync_failed"] = any(r.get("status") == "error" for r in results.values())
         except Exception:
             log.exception("sync run failed")
+            state["sync_failed"] = True
     today = datetime.fromtimestamp(now).date()
     if state.get("backup") != today and datetime.fromtimestamp(now).hour >= 3:
         try:

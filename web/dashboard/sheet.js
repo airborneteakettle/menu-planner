@@ -31,7 +31,7 @@ async function done(message = 'Logged') {
 
 export function openEntry(e) {
   title.textContent = e.name;
-  body.innerHTML = `
+  body.innerHTML = `${slotSelect(e.meal_slot)}
     <p class="text-muted">${num(e.kcal)} kcal · ${num(e.protein_g)} g protein per serving${
       e.tandoor_servings ? ` · plan cooks ${e.tandoor_servings}` : ''}</p>
     ${e.items?.length ? `<ul class="list-unstyled small">${e.items.map(i => `<li class="d-flex justify-content-between gap-2 border-bottom py-1">
@@ -50,6 +50,11 @@ export function openEntry(e) {
       ${['tandoor', 'tandoor_shared'].includes(e.source) && !e.orphaned ? '' : '<button class="btn btn-outline-danger" data-act="delete">Delete</button>'}
     </div>`;
   const patch = async data => { await api('/log/' + e.id, { method: 'PATCH', body: data }); await done('Saved'); };
+  body.querySelector('#slot').onchange = guard(async ev => {
+    const name = ev.target.selectedOptions[0].text;
+    await api('/log/' + e.id, { method: 'PATCH', body: { meal_slot: ev.target.value } });
+    await done('Moved to ' + name);
+  });
   body.querySelector('#servings').onsubmit = guard(async ev => {
     ev.preventDefault();
     await patch({ eaten_servings: ev.target.querySelector('input').value });
@@ -159,6 +164,8 @@ function entryForm({ name, typed: start, button: label, save }) {
     <h3 class="h6 mt-2">Ingredients <span class="fw-normal text-muted">(optional)</span></h3>
     <div id="picked"></div>
     <div id="finder"></div>
+    <button type="button" class="btn btn-outline-success w-100 mb-2" id="scan-item">Scan a barcode to add an ingredient</button>
+    <div id="scan-box"></div>
     <form id="quick">
       <h3 class="h6 mt-3">Macros <span class="fw-normal text-muted" id="macro-hint"></span></h3>
       <div class="row g-2">${MACROS.map(([k, label]) => `<div class="col-6">${field(k, label)}</div>`).join('')}</div>
@@ -184,9 +191,32 @@ function entryForm({ name, typed: start, button: label, save }) {
     draw();
     focusLast();
   });
+  const scanButton = pane().querySelector('#scan-item'), scanBox = pane().querySelector('#scan-box');
+  const closeScan = () => { stopScan(); scanBox.innerHTML = ''; scanButton.hidden = false; };
+  scanButton.onclick = () => {
+    scanButton.hidden = true;
+    scanBox.innerHTML = `<video id="item-video" muted playsinline></video>
+      <form id="item-code" class="input-group my-2"><input class="form-control" inputmode="numeric" pattern="[0-9]{6,14}" placeholder="Or type the barcode" required aria-label="Barcode">
+        <button class="btn btn-outline-success">Look up</button><button type="button" class="btn btn-outline-secondary" data-close>Cancel</button></form>
+      <div id="item-product"></div>`;
+    scanBox.querySelector('[data-close]').onclick = closeScan;
+    const found = guard(async code => {
+      stopScan();
+      scanBox.querySelector('#item-video').hidden = true;
+      await barcodeItem(code, scanBox.querySelector('#item-product'), item => {
+        closeScan();
+        picked.push(item);
+        draw();
+        focusLast();
+      });
+    });
+    scanBox.querySelector('#item-code').onsubmit = ev => { ev.preventDefault(); found(ev.target.querySelector('input').value); };
+    readCode(scanBox.querySelector('#item-video'), found);
+  };
   form.oninput = update;
   form.onsubmit = guard(async ev => {
     ev.preventDefault();
+    stopScan();
     const button = form.querySelector('button');
     button.disabled = true;
     try {
@@ -194,6 +224,32 @@ function entryForm({ name, typed: start, button: label, save }) {
     } finally { button.disabled = false; }
   });
   draw();
+}
+
+/** A scanned product as an ingredient: servings and grams as units, when the product has them. */
+async function barcodeItem(code, box, pick) {
+  if (!/^\d{6,14}$/.test(code)) return toast('Not a product barcode');
+  const p = await api('/barcode/' + code);
+  const bySize = p.found && p.per_serving?.kcal != null, byGrams = p.found && p.per_100g?.kcal != null;
+  if (bySize || byGrams) {
+    const units = [];
+    if (bySize) units.push({ name: `serving${p.serving_g ? ` (${p.serving_g} g)` : ''}`, macros: p.per_serving });
+    if (byGrams) units.push({ name: 'g', macros: scaled(p.per_100g, 1 / 100) });
+    return pick({ kind: 'barcode', name: [p.brand, p.name || code].filter(Boolean).join(' '), units,
+      unit: units[0].name, amount: bySize ? 1 : p.serving_g || 100 });
+  }
+  // Unknown: save the values for the household, as the Scan tab does, then add it.
+  box.innerHTML = `<form class="border rounded p-2 mb-2">
+    <p class="small mb-1">Unknown barcode <strong>${esc(code)}</strong>. Enter the values for one serving; the next scan will find them.</p>
+    ${field('name', 'Name', 'required maxlength="200"')}
+    <div class="row g-2">${MACROS.map(([k, label]) => `<div class="col-6">${field(k, label, NUMBER + (k === 'kcal' ? ' required' : ''))}</div>`).join('')}
+      <div class="col-6">${field('serving_g', 'Serving (g, optional)')}</div></div>
+    <button class="btn btn-success w-100">Save and add</button></form>`;
+  box.querySelector('form').onsubmit = guard(async ev => {
+    ev.preventDefault();
+    await post('/barcode/' + code, { ...values(ev.target), per: 'serving' });
+    await barcodeItem(code, box, pick);
+  });
 }
 
 /** An unknown barcode: the values are saved for the household and then logged. */
@@ -370,16 +426,22 @@ async function scan() {
     stopScan();
     lookUp(ev.target.querySelector('input').value);
   };
+  readCode(pane().querySelector('#video'), lookUp);
+}
+
+/** Read one barcode with the camera into `video`, then call found(code). Typing stays possible. */
+async function readCode(video, found) {
+  stopScan();
   if (!window.ZXingBrowser) return toast('Scanner did not load. Type the barcode.');
   const run = ++scanRun;
   try {
-    let found = false;
+    let done = false;
     const controls = await new ZXingBrowser.BrowserMultiFormatReader().decodeFromConstraints(
-      { video: { facingMode: 'environment' } }, pane().querySelector('#video'), (result, _err, c) => {
-        if (!result || found || run !== scanRun) return;
-        found = true;
+      { video: { facingMode: 'environment' } }, video, (result, _err, c) => {
+        if (!result || done || run !== scanRun) return;
+        done = true;
         c.stop();
-        lookUp(result.getText());
+        found(result.getText());
       });
     if (run !== scanRun) controls.stop(); else scanner = controls;
   } catch {

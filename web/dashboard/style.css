@@ -28,3 +28,4 @@ input, select, textarea { font-size: 16px !important; } /* stops iOS zoom on foc
 .dial text { text-anchor: middle; fill: #212529; }
 .dial .value { font-size: 18px; font-weight: 700; }
 .dial .sub { font-size: 12px; fill: #6c757d; }
+.progress-bar.water { background: #1e88e5; }

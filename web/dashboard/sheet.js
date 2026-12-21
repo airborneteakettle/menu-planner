@@ -129,13 +129,25 @@ const show = guard(async (tab, code) => {
 
 async function recent() {
   const rows = await api('/log/recent');
-  pane().innerHTML = rows.length ? `<div class="list-group">${rows.map(r => `
-    <button class="list-group-item list-group-item-action d-flex justify-content-between" data-id="${r.id}">
-      <span>${esc(r.name)}</span><span>${num(r.kcal * r.servings)} kcal</span></button>`).join('')}</div>`
-    : '<p class="text-muted">Nothing yet.</p>';
+  pane().innerHTML = rows.length ? `<p class="small text-muted mb-2">Tap to log again. Tandoor recipes and foods use their current values.</p>
+    <div class="list-group">${rows.map(r => `
+    <div class="list-group-item d-flex align-items-center gap-2 p-0">
+      <button class="btn text-start flex-grow-1 d-flex justify-content-between py-2" data-id="${r.id}">
+        <span>${esc(r.name)}</span><span class="text-nowrap ms-2">${num(r.kcal * r.servings)} kcal</span></button>
+      <button class="btn btn-link text-secondary px-3" data-forget="${r.id}" aria-label="Remove ${esc(r.name)} from Recent">×</button>
+    </div>`).join('')}</div>`
+    : '<p class="text-muted">Nothing yet. Foods you log appear here, and stay when you delete an entry.</p>';
   pane().querySelectorAll('[data-id]').forEach(b => b.onclick = guard(async () => {
-    await post('/log/repeat', { ...where(), id: +b.dataset.id });
+    b.disabled = true;
+    try {
+      await post('/log/repeat', { ...where(), id: +b.dataset.id });
+    } finally { b.disabled = false; }
     await done();
+  }));
+  pane().querySelectorAll('[data-forget]').forEach(b => b.onclick = guard(async () => {
+    await api('/log/recent/' + b.dataset.forget, { method: 'DELETE' });
+    toast('Removed from Recent');
+    await recent();
   }));
 }
 
@@ -226,18 +238,14 @@ function entryForm({ name, typed: start, button: label, save }) {
   draw();
 }
 
-/** A scanned product as an ingredient: servings and grams as units, when the product has them. */
+/** A scanned product as an ingredient: its facts first, then servings and grams as units. */
 async function barcodeItem(code, box, pick) {
   if (!/^\d{6,14}$/.test(code)) return toast('Not a product barcode');
-  const p = await api('/barcode/' + code);
-  const bySize = p.found && p.per_serving?.kcal != null, byGrams = p.found && p.per_100g?.kcal != null;
-  if (bySize || byGrams) {
-    const units = [];
-    if (bySize) units.push({ name: `serving${p.serving_g ? ` (${p.serving_g} g)` : ''}`, macros: p.per_serving });
-    if (byGrams) units.push({ name: 'g', macros: scaled(p.per_100g, 1 / 100) });
-    return pick({ kind: 'barcode', name: [p.brand, p.name || code].filter(Boolean).join(' '), units,
-      unit: units[0].name, amount: bySize ? 1 : p.serving_g || 100 });
-  }
+  const usable = await showProduct(code, box, (slot, p) => {
+    slot.innerHTML = '<button type="button" class="btn btn-success w-100 mb-2">Add as ingredient</button>';
+    slot.querySelector('button').onclick = () => pick(barcodeAsItem(code, p));
+  });
+  if (usable) return;
   // Unknown: save the values for the household, as the Scan tab does, then add it.
   box.innerHTML = `<form class="border rounded p-2 mb-2">
     <p class="small mb-1">Unknown barcode <strong>${esc(code)}</strong>. Enter the values for one serving; the next scan will find them.</p>
@@ -248,7 +256,85 @@ async function barcodeItem(code, box, pick) {
   box.querySelector('form').onsubmit = guard(async ev => {
     ev.preventDefault();
     await post('/barcode/' + code, { ...values(ev.target), per: 'serving' });
-    await barcodeItem(code, box, pick);
+    pick(barcodeAsItem(code, await api('/barcode/' + code)));
+  });
+}
+
+function barcodeAsItem(code, p) {
+  const units = [];
+  if (p.per_serving?.kcal != null) units.push({ name: `serving${p.serving_g ? ` (${p.serving_g} g)` : ''}`, macros: p.per_serving });
+  if (p.per_100g?.kcal != null) units.push({ name: 'g', macros: scaled(p.per_100g, 1 / 100) });
+  return { kind: 'barcode', name: [p.brand, p.name || code].filter(Boolean).join(' '), units,
+    unit: units[0].name, amount: p.per_serving?.kcal != null ? 1 : p.serving_g || 100 };
+}
+
+const fmt = v => v == null ? '–' : Math.abs(v) < 10 ? String(+(+v).toFixed(1)) : num(v);
+const SOURCES = { off: 'Open Food Facts', manual: 'a household correction' };
+
+/** Calories that do not fit the macros, or more than 100 g of something in 100 g, point at a typing error. */
+function doubts(p) {
+  const out = [];
+  for (const [label, m] of [['per serving', p.per_serving], ['per 100 g', p.per_100g]]) {
+    if (m?.kcal == null) continue;
+    const fromMacros = 4 * (m.protein_g || 0) + 4 * (m.carbs_g || 0) + 9 * (m.fat_g || 0);
+    if (m.kcal > 20 && Math.abs(fromMacros - m.kcal) > Math.max(25, 0.25 * m.kcal)) {
+      out.push(`The calories ${label} (${fmt(m.kcal)}) do not match the macros (${fmt(fromMacros)} kcal).`);
+    }
+  }
+  const g = p.per_100g || {};
+  if (['protein_g', 'carbs_g', 'fat_g', 'fiber_g'].some(k => g[k] > 100) || g.kcal > 900) out.push('Some values per 100 g are not possible.');
+  return out;
+}
+
+/**
+ * Show what the barcode database has for a product, with where it came from, and a way to correct it.
+ * `use(slot, product)` draws the action. Returns false when the product has no usable nutrition.
+ */
+async function showProduct(code, box, use) {
+  const p = await api('/barcode/' + code);
+  const cols = [p.per_serving?.kcal != null && [`Per serving${p.serving_g ? ` (${p.serving_g} g)` : ''}`, p.per_serving],
+    p.per_100g?.kcal != null && ['Per 100 g', p.per_100g]].filter(Boolean);
+  if (!p.found || !cols.length) return false;
+  const warn = doubts(p);
+  box.innerHTML = `<div class="border rounded p-2 mb-2">
+    <h3 class="h6 mb-0">${esc(p.name || code)}</h3>
+    <p class="small text-muted mb-1">${p.brand ? esc(p.brand) + ' · ' : ''}values from ${SOURCES[p.source] || esc(p.source)} · ${esc(code)}</p>
+    <table class="table table-sm small mb-2"><thead><tr><th scope="col"><span class="visually-hidden">Nutrient</span></th>${cols.map(([h]) =>
+      `<th scope="col" class="text-end">${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${MACROS.map(([k, label]) => `<tr><th scope="row" class="fw-normal">${label}</th>${cols.map(([, m]) =>
+        `<td class="text-end">${fmt(m[k])}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    ${warn.length ? `<div class="alert alert-warning small py-1 px-2 mb-2">${warn.map(esc).join('<br>')} Check the label.</div>` : ''}
+    <div data-use></div>
+    <button type="button" class="btn btn-outline-secondary btn-sm w-100" data-correct>Values wrong? Correct them</button></div>`;
+  use(box.querySelector('[data-use]'), p);
+  box.querySelector('[data-correct]').onclick = () => correctProduct(code, p, box, use);
+  return true;
+}
+
+/** A correction from the label. It replaces the database values for the household and never expires. */
+function correctProduct(code, p, box, use) {
+  const basis = p.per_serving?.kcal != null ? 'serving' : '100g';
+  const start = basis === 'serving' ? p.per_serving : p.per_100g;
+  box.innerHTML = `<form class="border rounded p-2 mb-2">
+    <p class="small mb-1">Correct <strong>${esc(p.name || code)}</strong> from its label. The household's next scans use these values.</p>
+    ${field('name', 'Name', 'required maxlength="200"')}
+    <div class="row g-2">
+      <div class="col-6"><label class="form-label w-100">Values per<select class="form-select" name="per">
+        <option value="serving" ${basis === 'serving' ? 'selected' : ''}>serving</option><option value="100g" ${basis === '100g' ? 'selected' : ''}>100 g</option></select></label></div>
+      <div class="col-6">${field('serving_g', 'Serving (g)')}</div>
+      ${MACROS.map(([k, label]) => `<div class="col-6">${field(k, label, NUMBER + (k === 'kcal' ? ' required' : ''))}</div>`).join('')}</div>
+    <div class="d-flex gap-2"><button class="btn btn-success flex-grow-1">Save correction</button>
+      <button type="button" class="btn btn-outline-secondary" data-cancel>Cancel</button></div></form>`;
+  const form = box.querySelector('form');
+  form.elements.name.value = p.name || '';
+  if (p.serving_g) form.elements.serving_g.value = p.serving_g;
+  MACROS.forEach(([k]) => { if (start?.[k] != null) form.elements[k].value = +(+start[k]).toFixed(2); });
+  box.querySelector('[data-cancel]').onclick = guard(() => showProduct(code, box, use));
+  form.onsubmit = guard(async ev => {
+    ev.preventDefault();
+    await post('/barcode/' + code, { ...values(form), brand: p.brand || '' });
+    toast('Correction saved');
+    await showProduct(code, box, use);
   });
 }
 
@@ -451,21 +537,19 @@ async function readCode(video, found) {
 
 const lookUp = guard(async code => {
   if (!/^\d{6,14}$/.test(code)) return toast('Not a product barcode');
-  const p = await api('/barcode/' + code);
-  if (!p.found || (p.per_100g?.kcal == null && p.per_serving?.kcal == null)) return quickAdd(code);
   const box = pane().querySelector('#product');
   if (!box) return;
-  const bySize = p.per_serving?.kcal != null, byGrams = p.per_100g?.kcal != null;
-  box.innerHTML = `<h3 class="h6 mb-0">${esc(p.name || code)}</h3>
-    <p class="small text-muted">${esc(p.brand)} · ${bySize ? num(p.per_serving.kcal) + ' kcal per serving' + (p.serving_g ? ` (${p.serving_g} g)` : '') : ''}
-      ${byGrams ? ' · ' + num(p.per_100g.kcal) + ' kcal per 100 g' : ''}</p>
-    <form class="input-group"><input class="form-control" type="number" step="any" min="0" inputmode="decimal" required value="${bySize ? 1 : p.serving_g || 100}">
-      <select class="form-select">${bySize ? '<option value="servings">servings</option>' : ''}${byGrams ? '<option value="grams">grams</option>' : ''}</select>
+  const usable = await showProduct(code, box, (slot, p) => {
+    const bySize = p.per_serving?.kcal != null, byGrams = p.per_100g?.kcal != null;
+    slot.innerHTML = `<form class="input-group mb-2"><input class="form-control" type="number" step="any" min="0" inputmode="decimal" required value="${bySize ? 1 : p.serving_g || 100}" aria-label="Amount">
+      <select class="form-select" aria-label="Unit">${bySize ? '<option value="servings">servings</option>' : ''}${byGrams ? '<option value="grams">grams</option>' : ''}</select>
       <button class="btn btn-success">Add</button></form>`;
-  box.querySelector('form').onsubmit = guard(async ev => {
-    ev.preventDefault();
-    const f = ev.target;
-    await post('/log/barcode', { ...where(), barcode: code, [f.querySelector('select').value]: f.querySelector('input').value });
-    await done();
+    slot.querySelector('form').onsubmit = guard(async ev => {
+      ev.preventDefault();
+      const f = ev.target;
+      await post('/log/barcode', { ...where(), barcode: code, [f.querySelector('select').value]: f.querySelector('input').value });
+      await done();
+    });
   });
+  if (!usable) quickAdd(code);
 });

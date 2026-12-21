@@ -77,7 +77,9 @@ def test_labelled_entry_from_ingredients_and_typed_macros(client, make_user, tan
     assert r.json["protein_g"] == 32 + 12.5 + 3 and r.json["nutrition_source"] == "mixed"
     assert [(i["name"], i["kcal"]) for i in r.json["items"]] == [
         ("Chicken Breast", 166), ("Recipe 1", 250), ("Tortilla", 120), ("Added by hand", 50)]
-    again = client.post("/api/log/repeat", json={"id": r.json["id"], "meal_slot": "dinner"}).json
+    saved = client.get("/api/log/recent").json[0]
+    assert saved["name"] == "My wrap"
+    again = client.post("/api/log/repeat", json={"id": saved["id"], "meal_slot": "dinner"}).json
     assert again["items"] == r.json["items"] and again["kcal"] == r.json["kcal"]
 
 

@@ -159,3 +159,27 @@ class WaterEntry(db.Model):
 
     def to_dict(self):
         return {"id": self.id, "date": self.date.isoformat(), "ml": self.ml}
+
+
+class SavedFood(db.Model):
+    """Recent: a food the user logged, kept when the log entry is deleted. See app/history.py."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    key = db.Column(db.String(300), nullable=False)
+    name = db.Column(db.String(200), nullable=False)
+    source = db.Column(db.String(8), nullable=False)  # adhoc|barcode|recipe
+    items = db.Column(db.JSON(none_as_null=True))
+    spec = db.Column(db.JSON(none_as_null=True))  # barcode: {"barcode", "grams"|"servings"}
+    kcal = db.Column(db.Float)
+    protein_g = db.Column(db.Float)
+    carbs_g = db.Column(db.Float)
+    fat_g = db.Column(db.Float)
+    fiber_g = db.Column(db.Float)
+    planned_servings = db.Column(db.Float, nullable=False, default=1.0)
+    nutrition_source = db.Column(db.String(16), nullable=False, default="manual")
+    food_ref = db.Column(db.String(500))
+    tandoor_recipe_id = db.Column(db.Integer)
+    use_count = db.Column(db.Integer, nullable=False, default=0)
+    last_used_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (db.UniqueConstraint("user_id", "key", name="uq_saved_food_key"),)

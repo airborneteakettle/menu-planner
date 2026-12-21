@@ -5,7 +5,8 @@ from datetime import timedelta
 from flask import Blueprint, g, request
 
 from app import ApiError, db
-from app.models import MACROS, DietGoal, FoodLog
+from app import history
+from app.models import MACROS, DietGoal, FoodLog, SavedFood
 from app.nutrition import scale_food
 from app.routes import util
 from app.routes.barcode import clean_code
@@ -65,15 +66,19 @@ def get_week():
 
 @bp.get("/recent")
 def recent():
-    """The newest distinct items the user logged by hand or ate from a plan."""
-    rows = FoodLog.query.filter(FoodLog.user_id == g.user.id, FoodLog.kcal.isnot(None),
-                                FoodLog.date <= today_for(g.user), FoodLog.status != "skipped",
-                                FoodLog.source != "tandoor_shared") \
-        .order_by(FoodLog.date.desc(), FoodLog.id.desc()).limit(300)
-    seen = {}
-    for r in rows:
-        seen.setdefault((r.name.lower(), round(r.kcal)), as_dict(r))
-    return list(seen.values())[:25]
+    """The newest foods from the history. Deleting a log entry leaves them here."""
+    saved = SavedFood.query.filter_by(user_id=g.user.id) \
+        .order_by(SavedFood.last_used_at.desc(), SavedFood.id.desc()).limit(25)
+    return [history.as_dict(s) for s in saved]
+
+
+@bp.delete("/recent/<int:saved_id>")
+def forget(saved_id):
+    """Take a food off Recent. The log is not touched."""
+    saved = SavedFood.query.filter_by(id=saved_id, user_id=g.user.id).first_or_404()
+    db.session.delete(saved)
+    db.session.commit()
+    return "", 204
 
 
 @bp.patch("/<int:row_id>")
@@ -93,6 +98,8 @@ def update(row_id):
     if "meal_slot" in data:
         row.meal_slot = util.slot(data["meal_slot"])
         row.meal_moved = True
+    if row.source == "tandoor" and row.status == "eaten" and ("eaten_servings" in data or "status" in data):
+        history.remember(row)
     db.session.commit()
     return as_dict(row)
 
@@ -107,13 +114,15 @@ def delete(row_id):
     return "", 204
 
 
-def add(data, **fields):
+def add(data, spec=None, replaces=None, **fields):
     today = today_for(g.user)
     row = FoodLog(user_id=g.user.id, date=util.day(data.get("date"), today),
                   meal_slot=util.slot(data.get("meal_slot")), status="eaten", **fields)
     if row.date > today:
         row.status = "planned"
     db.session.add(row)
+    db.session.flush()
+    history.remember(row, spec, old_key=replaces)
     db.session.commit()
     return as_dict(row), 201
 
@@ -132,12 +141,31 @@ def quick():
 
 @bp.post("/repeat")
 def repeat():
+    """Log a food from Recent again. Tandoor parts and barcodes are read fresh, not copied."""
     data = util.body()
-    old = own_row(int(util.number(data.get("id"), "id", high=1e12)))
-    return add(data, source=old.source if old.source in ("adhoc", "barcode") else "adhoc", name=old.name,
-               nutrition_source=old.nutrition_source, food_ref=old.food_ref, items=old.items,
-               tandoor_recipe_id=old.tandoor_recipe_id, planned_servings=servings_of(old) or 1.0,
-               **{m: getattr(old, m) for m in MACROS})
+    s = SavedFood.query.filter_by(id=int(util.number(data.get("id"), "id", high=1e12)),
+                                  user_id=g.user.id).first_or_404()
+    if s.source == "recipe":
+        return log_recipe(data, s.tandoor_recipe_id, s.planned_servings, replaces=s.key)
+    if s.spec and s.spec.get("barcode"):
+        return log_barcode(data, s.spec["barcode"], s.spec.get("grams"), s.spec.get("servings"), replaces=s.key)
+    if s.items:
+        parts = [i for i in s.items if not i.get("extra")]
+        extra = next((i["macros"] for i in s.items if i.get("extra")), {})
+        return add(data, replaces=s.key, source="adhoc", planned_servings=s.planned_servings,
+                   **compose({"name": s.name, "items": [as_item(i) for i in parts], "extra": extra}, least=0))
+    return add(data, replaces=s.key, source=s.source if s.source == "barcode" else "adhoc", name=s.name,
+               nutrition_source=s.nutrition_source, food_ref=s.food_ref, planned_servings=s.planned_servings,
+               **{m: getattr(s, m) for m in MACROS})
+
+
+def as_item(stored):
+    """A stored ingredient as the dashboard would send it, so compose() reads Tandoor again."""
+    if stored.get("tandoor_recipe_id") is not None:
+        return {"tandoor_recipe_id": stored["tandoor_recipe_id"], "amount": stored["amount"]}
+    if stored.get("tandoor_food_id") is not None:
+        return {"tandoor_food_id": stored["tandoor_food_id"], "amount": stored["amount"], "unit": stored["unit"]}
+    return {"name": stored["name"], "amount": stored["amount"], "unit": stored["unit"], "macros": stored["macros"]}
 
 
 def tandoor_food_item(client, item):
@@ -236,9 +264,11 @@ def replace(row_id):
     if not str(data.get("name") or "").strip():
         raise ApiError("name is required")
     fields = compose(data, least=0)
+    old_key = history.row_key(row)
     row.meal_slot = util.slot(data.get("meal_slot", row.meal_slot))
     for key, value in fields.items():
         setattr(row, key, value)
+    history.remember(row, old_key=old_key, used=False)
     db.session.commit()
     return as_dict(row)
 
@@ -249,29 +279,39 @@ def from_recipe():
     data = util.body()
     recipe_id = int(util.number(data.get("tandoor_recipe_id"), "tandoor_recipe_id", high=1e12))
     servings = util.number(data.get("servings", 1), "servings", low=0.01, high=100)
+    return log_recipe(data, recipe_id, servings)
+
+
+def log_recipe(data, recipe_id, servings, replaces=None):
     info = recipe_per_serving(client_for(g.user), recipe_id)
     if info["kcal"] is None:
         raise ApiError(f"{info['name']} has incomplete nutrition in Tandoor")
-    return add(data, source="adhoc", name=info["name"][:200], nutrition_source="tandoor",
+    return add(data, replaces=replaces, source="adhoc", name=info["name"][:200], nutrition_source="tandoor",
                tandoor_recipe_id=recipe_id, planned_servings=servings, **{m: info[m] for m in MACROS})
 
 
 @bp.post("/barcode")
 def from_barcode():
-    from app.off import lookup
     data = util.body()
-    product = lookup(clean_code(data.get("barcode")))
+    return log_barcode(data, data.get("barcode"), data.get("grams"), data.get("servings", 1))
+
+
+def log_barcode(data, code, grams, servings, replaces=None):
+    from app.off import lookup
+    product = lookup(clean_code(code))
     if not product.found:
         raise ApiError("Unknown barcode. Use Quick add.", 404)
-    if data.get("grams") is not None:
-        grams = util.number(data["grams"], "grams", low=0.1)
+    if grams is not None:
+        grams = util.number(grams, "grams", low=0.1)
         base, factor, servings = product.per_100g or {}, grams / 100, 1.0
+        spec = {"barcode": product.barcode, "grams": grams}
     else:
         base, factor = product.per_serving or {}, 1.0
-        servings = util.number(data.get("servings", 1), "servings", low=0.01, high=100)
+        servings = util.number(servings if servings is not None else 1, "servings", low=0.01, high=100)
+        spec = {"barcode": product.barcode, "servings": servings}
     if base.get("kcal") is None:
         raise ApiError("No calories for that amount. Try the other amount type or Quick add.")
     values = {m: base[m] * factor if base.get(m) is not None else None for m in MACROS}
-    return add(data, source="barcode", name=(product.name or product.barcode)[:200], food_ref=product.barcode,
+    return add(data, spec=spec, replaces=replaces, source="barcode", name=(product.name or product.barcode)[:200], food_ref=product.barcode,
                nutrition_source="off" if product.source == "off" else "manual", planned_servings=servings,
                **values)

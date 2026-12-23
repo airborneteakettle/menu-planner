@@ -24,6 +24,25 @@
   </div>
   <div class="offcanvas-body" id="sheet-body"></div>
 </div>
+<div class="modal fade" id="weight-modal" tabindex="-1" aria-labelledby="weight-title" aria-hidden="true">
+  <div class="modal-dialog modal-fullscreen"><div class="modal-content">
+    <div class="modal-header">
+      <h5 class="modal-title" id="weight-title">Weight</h5>
+      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+    </div>
+    <div class="modal-body d-flex flex-column">
+      <div class="btn-group w-100 mb-3" role="group" aria-label="Time range">
+        <button type="button" class="btn btn-outline-success" data-range="1m" aria-label="Last month">1M</button>
+        <button type="button" class="btn btn-outline-success" data-range="3m" aria-label="Last 3 months">3M</button>
+        <button type="button" class="btn btn-outline-success" data-range="6m" aria-label="Last 6 months">6M</button>
+        <button type="button" class="btn btn-outline-success" data-range="1y" aria-label="Last year">1Y</button>
+        <button type="button" class="btn btn-outline-success" data-range="all" aria-label="All time">All</button>
+      </div>
+      <div id="weight-summary" class="weight-summary mb-2"></div>
+      <div id="weight-box" class="flex-grow-1 position-relative" style="min-height:16rem"></div>
+    </div>
+  </div></div>
+</div>
 <div id="toast" class="toast-msg" role="status" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>

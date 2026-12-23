@@ -1,6 +1,7 @@
 import { api, esc, num, addDays, niceDate, toast, guard } from './api.js';
 import { openLog, openEntry } from './sheet.js';
 import { renderSettings } from './settings.js';
+import { openWeight } from './weight.js';
 
 const view = document.getElementById('view');
 export const state = { me: null, date: null };
@@ -170,8 +171,11 @@ async function renderToday() {
     </div></section>
 
     <section class="card mb-3"><div class="card-body">
-      <h2 class="h6">Weight ${latest ? `<span class="fw-normal text-muted">${latest.weight}${goal.goal_weight ? ` · goal ${goal.goal_weight} · ${Math.abs(latest.weight - goal.goal_weight).toFixed(1)} to go` : ''}</span>` : ''}</h2>
-      ${latest ? '<div style="height:180px"><canvas id="chart"></canvas></div>' : '<p class="small text-muted">Log a weight to start the progress graph.</p>'}
+      <div class="d-flex justify-content-between align-items-baseline gap-2">
+        <h2 class="h6">Weight ${latest ? `<span class="fw-normal text-muted">${latest.weight}${goal.goal_weight ? ` · goal ${goal.goal_weight} · ${Math.abs(latest.weight - goal.goal_weight).toFixed(1)} to go` : ''}</span>` : ''}</h2>
+        ${latest ? '<button type="button" class="btn btn-link btn-sm p-0 text-nowrap" id="weight-more">Bigger graph</button>' : ''}
+      </div>
+      ${latest ? '<div style="height:180px" class="weight-open"><canvas id="chart"></canvas></div>' : '<p class="small text-muted">Log a weight to start the progress graph.</p>'}
       <form id="weight" class="input-group mt-2">
         <input class="form-control" name="weight" type="number" step="0.1" min="1" inputmode="decimal" placeholder="Weight" required>
         <input class="form-control" name="date" type="date" value="${state.me.today}" max="${state.me.today}" required aria-label="Date">
@@ -217,7 +221,12 @@ async function renderToday() {
     await api('/weight/' + btn.dataset.weight, { method: 'DELETE' });
     await refresh();
   }));
-  if (latest && window.Chart) drawWeight(weights, goal.goal_weight);
+  if (latest && window.Chart) {
+    drawWeight(weights, goal.goal_weight);
+    const big = () => openWeight(weights, goal.goal_weight, state.me.today);
+    view.querySelector('#weight-more').onclick = big;
+    view.querySelector('.weight-open').onclick = big;
+  }
 }
 
 function drawWeight(weights, goalWeight) {
